@@ -270,6 +270,20 @@ public partial class AiParams : ObservableObject
     
     [YamlMember(Description = "Lane width for adjacent lane detection")]
     public float LaneWidthMeters { get; init; } = 3.0f;
+    [YamlMember(Description = "Allow AI cars to change into an adjacent same-direction lane")]
+    public bool EnableLaneChanges { get; set; } = true;
+    [YamlMember(Description = "Distance in meters of a lane change. The car follows a sine-shaped path over this distance")]
+    public float LaneChangeLengthMeters { get; set; } = 70;
+    [YamlMember(Description = "How far ahead the destination lane must be clear, in meters, in addition to the lane change length")]
+    public float LaneChangeGapAheadMeters { get; set; } = 25;
+    [YamlMember(Description = "How far behind the destination lane must be clear, in meters")]
+    public float LaneChangeGapBehindMeters { get; set; } = 20;
+    [YamlMember(Description = "Chance per second that a cruising AI car starts a lane change when an adjacent lane is clear")]
+    public float LaneChangeRandomChancePerSecond { get; set; } = 0.04f;
+    [YamlMember(Description = "Minimum time between lane changes for one AI car")]
+    public float LaneChangeCooldownSeconds { get; set; } = 15;
+    [YamlMember(Description = "AI cars below this speed will not start a lane change")]
+    public float LaneChangeMinSpeedKph { get; set; } = 40;
     [YamlMember(Description = "Enable two way traffic. This will allow AI cars to spawn in lanes with the opposite direction of travel to the player.")]
     public bool TwoWayTraffic { get; set; } = false;
     [YamlMember(Description = "Enable traffic spawning if the player is driving the wrong way. Only takes effect when TwoWayTraffic is set to false.")]
@@ -378,6 +392,8 @@ public partial class AiParams : ObservableObject
     [YamlIgnore] public int MaxCollisionStopTimeMilliseconds => MaxCollisionStopTimeSeconds * 1000;
     [YamlIgnore] public float MaxSpeedMs => MaxSpeedKph / 3.6f;
     [YamlIgnore] public float RightLaneOffsetMs => RightLaneOffsetKph / 3.6f;
+    [YamlIgnore] public float LaneChangeMinSpeedMs => LaneChangeMinSpeedKph / 3.6f;
+    [YamlIgnore] public long LaneChangeCooldownMilliseconds => (long)(LaneChangeCooldownSeconds * 1000);
     [YamlIgnore] public int IgnoreObstaclesAfterMilliseconds => IgnoreObstaclesAfterSeconds * 1000;
     [YamlIgnore] public int AiBehaviorUpdateIntervalMilliseconds => 1000 / AiBehaviorUpdateIntervalHz;
 }

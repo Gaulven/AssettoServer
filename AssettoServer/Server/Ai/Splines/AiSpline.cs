@@ -28,6 +28,7 @@ public class AiSpline : IDisposable
     public ReadOnlySpan<SplinePoint> Points => _pointsPointer.ToSpan(Header.NumPoints);
     public ReadOnlySpan<SplineJunction> Junctions => _junctionsPointer.ToSpan(Header.NumJunctions);
     public SlowestAiStates SlowestAiStates { get; }
+    public LaneChangeClaims LaneChangeClaims { get; }
     public KDTree<int> KdTree { get; }
     public SplinePointOperations Operations => new(Points);
     
@@ -65,6 +66,7 @@ public class AiSpline : IDisposable
         
         KdTree = new KDTree<int>(_treePointsOwner.Memory, _treeNodesOwner.Memory, Header.NumPoints);
         SlowestAiStates = new SlowestAiStates(Header.NumPoints);
+        LaneChangeClaims = new LaneChangeClaims(Header.NumPoints);
     }
 
     public ReadOnlySpan<int> GetLanes(int pointId)

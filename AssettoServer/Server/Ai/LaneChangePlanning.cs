@@ -1,0 +1,169 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using AssettoServer.Server.Ai.Splines;
+
+namespace AssettoServer.Server.Ai;
+
+public static class LaneChangePlanning
+{
+    /// <summary>
+    /// Minimum forward-vector alignment for two lanes to count as parallel.
+    /// About 25 degrees.
+    /// </summary>
+    public const float MinParallelDot = 0.906307787f;
+
+    /// <summary>
+    /// Lateral blend for a lane change. This is a sine from π/2 to 3π/2,
+    /// mapped so 0 sits on the source centerline and 1 sits on the destination.
+    /// The slope is zero at both ends, so the car's heading matches each lane.
+    /// </summary>
+    public static float Weight(float progress)
+    {
+        if (progress <= 0)
+            return 0;
+        if (progress >= 1)
+            return 1;
+
+        return (1f - MathF.Cos(MathF.PI * progress)) * 0.5f;
+    }
+
+    public static int SameDirectionNeighbor(ReadOnlySpan<SplinePoint> points, int pointId, int side)
+    {
+        if (side == 0 || (uint)pointId >= (uint)points.Length)
+            return -1;
+
+        int neighborId = side < 0 ? points[pointId].LeftId : points[pointId].RightId;
+        if ((uint)neighborId >= (uint)points.Length)
+            return -1;
+
+        var forward = Forward(points, pointId);
+        var neighborForward = Forward(points, neighborId);
+        if (forward.LengthSquared() < 1e-4f || neighborForward.LengthSquared() < 1e-4f)
+            return -1;
+
+        float dot = Vector3.Dot(Vector3.Normalize(forward), Vector3.Normalize(neighborForward));
+        return dot >= MinParallelDot ? neighborId : -1;
+    }
+
+    /// <summary>
+    /// Points on the destination lane that the maneuver will pass, plus the gap
+    /// ahead of it and behind it. The same point may appear more than once.
+    /// </summary>
+    public static bool TryBuildWindow(
+        ReadOnlySpan<SplinePoint> points,
+        int startPointId,
+        int side,
+        float maneuverMeters,
+        float gapAheadMeters,
+        float gapBehindMeters,
+        List<int> targetPoints)
+    {
+        targetPoints.Clear();
+        if (maneuverMeters <= 0 || (uint)startPointId >= (uint)points.Length)
+            return false;
+
+        if (!AppendManeuverNeighbors(points, startPointId, side, maneuverMeters, targetPoints))
+            return false;
+
+        int neighbor = SameDirectionNeighbor(points, startPointId, side);
+        if (neighbor < 0)
+            return false;
+
+        return AppendGapPoints(points, neighbor, maneuverMeters, gapAheadMeters, gapBehindMeters, targetPoints);
+    }
+
+    private static bool AppendManeuverNeighbors(
+        ReadOnlySpan<SplinePoint> points,
+        int startPointId,
+        int side,
+        float maneuverMeters,
+        List<int> targetPoints)
+    {
+        float covered = 0;
+        int source = startPointId;
+        int steps = 0;
+        while (source >= 0 && covered <= maneuverMeters)
+        {
+            if (++steps > 1000)
+                return false;
+            if (points[source].JunctionStartId >= 0)
+                return false;
+
+            int neighbor = SameDirectionNeighbor(points, source, side);
+            if (neighbor < 0 || points[neighbor].JunctionStartId >= 0)
+                return false;
+
+            targetPoints.Add(neighbor);
+
+            int next = points[source].NextId;
+            float step = points[source].Length;
+            if (next < 0 || step < 0.01f)
+                return false;
+
+            covered += step;
+            source = next;
+        }
+
+        return covered >= maneuverMeters;
+    }
+
+    private static bool AppendGapPoints(
+        ReadOnlySpan<SplinePoint> points,
+        int neighbor,
+        float maneuverMeters,
+        float gapAheadMeters,
+        float gapBehindMeters,
+        List<int> targetPoints)
+    {
+        float behind = 0;
+        int behindPoint = points[neighbor].PreviousId;
+        int steps = 0;
+        while (behindPoint >= 0 && behind <= gapBehindMeters)
+        {
+            if (++steps > 1000)
+                return false;
+
+            targetPoints.Add(behindPoint);
+            float step = points[behindPoint].Length;
+            if (step < 0.01f)
+                break;
+
+            behind += step;
+            behindPoint = points[behindPoint].PreviousId;
+        }
+
+        float ahead = 0;
+        int point = neighbor;
+        float aheadNeeded = maneuverMeters + gapAheadMeters;
+        steps = 0;
+        while (point >= 0 && ahead <= aheadNeeded)
+        {
+            if (++steps > 1000)
+                return false;
+            if (points[point].JunctionStartId >= 0)
+                return false;
+
+            targetPoints.Add(point);
+
+            int next = points[point].NextId;
+            float step = points[point].Length;
+            if (next < 0 || step < 0.01f)
+                return ahead >= maneuverMeters;
+
+            ahead += step;
+            point = next;
+        }
+
+        return true;
+    }
+
+    private static Vector3 Forward(ReadOnlySpan<SplinePoint> points, int pointId)
+    {
+        int next = points[pointId].NextId;
+        if ((uint)next >= (uint)points.Length)
+            return Vector3.Zero;
+
+        return points[next].Position - points[pointId].Position;
+    }
+}
