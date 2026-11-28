@@ -119,6 +119,30 @@ public static class LaneChangePlanning
     }
 
     /// <summary>
+    /// How far ahead the destination lane must be clear of one vehicle.
+    /// Stopped traffic reserves the whole maneuver. Traffic at the AI car's speed reserves only the gap.
+    /// The maneuver's share scales with how much slower that traffic is.
+    /// </summary>
+    public static float RequiredAheadClearance(float maneuverMeters, float gapAheadMeters, float ownSpeedMs, float trafficSpeedMs)
+    {
+        if (maneuverMeters < 0f)
+            maneuverMeters = 0f;
+        if (gapAheadMeters < 0f)
+            gapAheadMeters = 0f;
+        if (ownSpeedMs <= 0.01f)
+            return gapAheadMeters + maneuverMeters;
+
+        float closing = Math.Clamp((ownSpeedMs - MathF.Max(0f, trafficSpeedMs)) / ownSpeedMs, 0f, 1f);
+        return gapAheadMeters + maneuverMeters * closing;
+    }
+
+    /// <summary>
+    /// A destination-lane point. Negative <see cref="DistanceMeters"/> is behind the AI car and always blocks.
+    /// Zero and positive are ahead, measured from the point beside the AI car.
+    /// </summary>
+    public readonly record struct LaneWindowPoint(int PointId, float DistanceMeters);
+
+    /// <summary>
     /// Points on the destination lane that the maneuver will pass, plus the gap
     /// ahead of it and behind it. The same point may appear more than once.
     /// </summary>
@@ -129,7 +153,7 @@ public static class LaneChangePlanning
         float maneuverMeters,
         float gapAheadMeters,
         float gapBehindMeters,
-        List<int> targetPoints)
+        List<LaneWindowPoint> targetPoints)
     {
         targetPoints.Clear();
         if (maneuverMeters <= 0 || (uint)startPointId >= (uint)points.Length)
@@ -150,7 +174,7 @@ public static class LaneChangePlanning
         int startPointId,
         int side,
         float maneuverMeters,
-        List<int> targetPoints)
+        List<LaneWindowPoint> targetPoints)
     {
         float covered = 0;
         int source = startPointId;
@@ -166,7 +190,7 @@ public static class LaneChangePlanning
             if (neighbor < 0 || points[neighbor].JunctionStartId >= 0)
                 return false;
 
-            targetPoints.Add(neighbor);
+            targetPoints.Add(new LaneWindowPoint(neighbor, covered));
 
             int next = points[source].NextId;
             float step = points[source].Length;
@@ -186,7 +210,7 @@ public static class LaneChangePlanning
         float maneuverMeters,
         float gapAheadMeters,
         float gapBehindMeters,
-        List<int> targetPoints)
+        List<LaneWindowPoint> targetPoints)
     {
         float behind = 0;
         int behindPoint = points[neighbor].PreviousId;
@@ -196,7 +220,7 @@ public static class LaneChangePlanning
             if (++steps > 1000)
                 return false;
 
-            targetPoints.Add(behindPoint);
+            targetPoints.Add(new LaneWindowPoint(behindPoint, -1f));
             float step = points[behindPoint].Length;
             if (step < 0.01f)
                 break;
@@ -216,7 +240,7 @@ public static class LaneChangePlanning
             if (points[point].JunctionStartId >= 0)
                 return false;
 
-            targetPoints.Add(point);
+            targetPoints.Add(new LaneWindowPoint(point, ahead));
 
             int next = points[point].NextId;
             float step = points[point].Length;

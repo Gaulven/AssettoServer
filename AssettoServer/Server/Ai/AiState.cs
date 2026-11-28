@@ -73,7 +73,7 @@ public class AiState
     private long _laneChangeCooldownUntil;
     private long _laneChangeConsideredAt;
     private bool _retainsPassingSpeed;
-    private readonly List<int> _laneChangeWindow = [];
+    private readonly List<LaneChangePlanning.LaneWindowPoint> _laneChangeWindow = [];
 
     private readonly ACServerConfiguration _configuration;
     private readonly SessionManager _sessionManager;
@@ -810,13 +810,9 @@ public class AiState
         bool ignorePlayers = ShouldIgnorePlayerObstacles();
         for (int i = 0; i < _laneChangeWindow.Count; i++)
         {
-            int pointId = _laneChangeWindow[i];
-            var occupant = _spline.SlowestAiStates[pointId];
-            if (occupant != null && occupant != this && occupant.Initialized)
-                return false;
-
-            var claim = _spline.LaneChangeClaims[pointId];
-            if (claim != null && claim != this && claim.Initialized)
+            var spot = _laneChangeWindow[i];
+            if (LanePointBlocks(spot, lengthMeters, ai.LaneChangeGapAheadMeters, _spline.SlowestAiStates[spot.PointId])
+                || LanePointBlocks(spot, lengthMeters, ai.LaneChangeGapAheadMeters, _spline.LaneChangeClaims[spot.PointId]))
                 return false;
         }
 
@@ -833,11 +829,46 @@ public class AiState
             var (pointId, distanceSquared) = _spline.WorldToSpline(player.Status.Position);
             if (distanceSquared > maxPlayerDistanceSquared)
                 continue;
-            if (_laneChangeWindow.Contains(pointId))
+            if (PlayerInWindowBlocks(pointId, player.Status.Velocity.Length(), lengthMeters, ai.LaneChangeGapAheadMeters))
                 return false;
         }
 
         return true;
+    }
+
+    private bool LanePointBlocks(LaneChangePlanning.LaneWindowPoint spot, float maneuverMeters, float gapAheadMeters, AiState? traffic)
+    {
+        if (traffic == null || traffic == this || !traffic.Initialized)
+            return false;
+        if (spot.DistanceMeters < 0f)
+            return true;
+
+        float required = LaneChangePlanning.RequiredAheadClearance(maneuverMeters, gapAheadMeters, CurrentSpeed, traffic.CurrentSpeed);
+        return spot.DistanceMeters < required;
+    }
+
+    private bool PlayerInWindowBlocks(int pointId, float playerSpeedMs, float maneuverMeters, float gapAheadMeters)
+    {
+        bool found = false;
+        float aheadDistance = float.MaxValue;
+        for (int i = 0; i < _laneChangeWindow.Count; i++)
+        {
+            var spot = _laneChangeWindow[i];
+            if (spot.PointId != pointId)
+                continue;
+            if (spot.DistanceMeters < 0f)
+                return true;
+
+            found = true;
+            if (spot.DistanceMeters < aheadDistance)
+                aheadDistance = spot.DistanceMeters;
+        }
+
+        if (!found)
+            return false;
+
+        float required = LaneChangePlanning.RequiredAheadClearance(maneuverMeters, gapAheadMeters, CurrentSpeed, playerSpeedMs);
+        return aheadDistance < required;
     }
 
     private bool TrySampleLane(int pointId, float fraction, out CatmullRom.CatmullRomPoint sample, out float camber, out float segmentLength)

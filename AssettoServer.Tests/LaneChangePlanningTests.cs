@@ -122,22 +122,24 @@ public class LaneChangePlanningTests
     public void ParallelLanesBuildAWindowAroundTheManeuver()
     {
         var points = TwoLaneRoad(count: 12, spacing: 10, laneOffset: 3.5f);
-        var window = new List<int>();
+        var window = new List<LaneChangePlanning.LaneWindowPoint>();
 
         bool built = LaneChangePlanning.TryBuildWindow(points, startPointId: 4, side: 1, maneuverMeters: 30, gapAheadMeters: 10, gapBehindMeters: 10, window);
 
         Assert.That(built, Is.True);
-        Assert.That(window, Does.Contain(14));
-        Assert.That(window, Does.Contain(16));
-        Assert.That(window, Does.Contain(19));
-        Assert.That(window, Does.Contain(20));
-        Assert.That(window, Does.Not.Contain(13));
-        Assert.That(window, Does.Not.Contain(22));
+        Assert.That(HasPoint(window, 14), Is.True);
+        Assert.That(HasPoint(window, 16), Is.True);
+        Assert.That(HasPoint(window, 19), Is.True);
+        Assert.That(HasPoint(window, 20), Is.True);
+        Assert.That(HasPoint(window, 13), Is.False);
+        Assert.That(HasPoint(window, 22), Is.False);
+        Assert.That(AheadDistance(window, 16), Is.EqualTo(0f).Within(0.01f));
+        Assert.That(IsBehind(window, 14), Is.True);
 
         window.Clear();
         bool fromRightLane = LaneChangePlanning.TryBuildWindow(points, startPointId: 16, side: -1, maneuverMeters: 30, gapAheadMeters: 10, gapBehindMeters: 10, window);
         Assert.That(fromRightLane, Is.True);
-        Assert.That(window, Does.Contain(4));
+        Assert.That(HasPoint(window, 4), Is.True);
     }
 
     [Test]
@@ -146,7 +148,7 @@ public class LaneChangePlanningTests
         var points = TwoLaneRoad(count: 12, spacing: 10, laneOffset: 3.5f);
         points[6].RightId = -1;
 
-        bool built = LaneChangePlanning.TryBuildWindow(points, 4, 1, 30, 10, 10, new List<int>());
+        bool built = LaneChangePlanning.TryBuildWindow(points, 4, 1, 30, 10, 10, new List<LaneChangePlanning.LaneWindowPoint>());
 
         Assert.That(built, Is.False);
     }
@@ -161,7 +163,7 @@ public class LaneChangePlanningTests
             points[12 + i].PreviousId = i < 11 ? 12 + i + 1 : -1;
         }
 
-        bool built = LaneChangePlanning.TryBuildWindow(points, 4, 1, 30, 10, 10, new List<int>());
+        bool built = LaneChangePlanning.TryBuildWindow(points, 4, 1, 30, 10, 10, new List<LaneChangePlanning.LaneWindowPoint>());
 
         Assert.That(built, Is.False);
         Assert.That(LaneChangePlanning.SameDirectionNeighbor(points, 4, 1), Is.EqualTo(-1));
@@ -174,7 +176,7 @@ public class LaneChangePlanningTests
         for (int i = 0; i < 12; i++)
             points[12 + i].Position = new Vector3(0, 0, i * 10);
 
-        bool built = LaneChangePlanning.TryBuildWindow(points, 4, 1, 30, 10, 10, new List<int>());
+        bool built = LaneChangePlanning.TryBuildWindow(points, 4, 1, 30, 10, 10, new List<LaneChangePlanning.LaneWindowPoint>());
 
         Assert.That(built, Is.False);
     }
@@ -185,7 +187,7 @@ public class LaneChangePlanningTests
         var points = TwoLaneRoad(count: 12, spacing: 10, laneOffset: 3.5f);
         points[5].JunctionStartId = 0;
 
-        bool built = LaneChangePlanning.TryBuildWindow(points, 4, 1, 30, 10, 10, new List<int>());
+        bool built = LaneChangePlanning.TryBuildWindow(points, 4, 1, 30, 10, 10, new List<LaneChangePlanning.LaneWindowPoint>());
 
         Assert.That(built, Is.False);
     }
@@ -195,9 +197,41 @@ public class LaneChangePlanningTests
     {
         var points = TwoLaneRoad(count: 4, spacing: 10, laneOffset: 3.5f);
 
-        bool built = LaneChangePlanning.TryBuildWindow(points, 0, 1, 100, 10, 10, new List<int>());
+        bool built = LaneChangePlanning.TryBuildWindow(points, 0, 1, 100, 10, 10, new List<LaneChangePlanning.LaneWindowPoint>());
 
         Assert.That(built, Is.False);
+    }
+
+    [Test]
+    public void AheadClearanceScalesWithHowMuchSlowerTheTrafficIs()
+    {
+        const float maneuver = 100f;
+        const float gap = 15f;
+        const float own = 25f;
+
+        Assert.That(LaneChangePlanning.RequiredAheadClearance(maneuver, gap, own, own), Is.EqualTo(gap).Within(0.01f));
+        Assert.That(LaneChangePlanning.RequiredAheadClearance(maneuver, gap, own, own + 5f), Is.EqualTo(gap).Within(0.01f));
+        Assert.That(LaneChangePlanning.RequiredAheadClearance(maneuver, gap, own, 0f), Is.EqualTo(gap + maneuver).Within(0.01f));
+        Assert.That(LaneChangePlanning.RequiredAheadClearance(maneuver, gap, own, own * 0.5f), Is.EqualTo(gap + maneuver * 0.5f).Within(0.01f));
+        Assert.That(LaneChangePlanning.RequiredAheadClearance(maneuver, gap, 0f, 0f), Is.EqualTo(gap + maneuver).Within(0.01f));
+    }
+
+    private static bool HasPoint(List<LaneChangePlanning.LaneWindowPoint> window, int pointId)
+        => window.Exists(point => point.PointId == pointId);
+
+    private static bool IsBehind(List<LaneChangePlanning.LaneWindowPoint> window, int pointId)
+        => window.Exists(point => point.PointId == pointId && point.DistanceMeters < 0f);
+
+    private static float AheadDistance(List<LaneChangePlanning.LaneWindowPoint> window, int pointId)
+    {
+        float distance = float.MaxValue;
+        foreach (var point in window)
+        {
+            if (point.PointId == pointId && point.DistanceMeters >= 0f && point.DistanceMeters < distance)
+                distance = point.DistanceMeters;
+        }
+
+        return distance;
     }
 
     private static SplinePoint[] TwoLaneRoad(int count, float spacing, float laneOffset)

@@ -280,7 +280,7 @@ public partial class AiParams : ObservableObject
     public float LaneChangeDurationSpeedExponent { get; set; } = 0.3f;
     [YamlMember(Description = "How much a lane change's aggression shortens its duration, per standard deviation. Aggression is drawn from a normal curve, so extremes are rare. 0.18 means a typically assertive change is about 18% quicker.")]
     public float LaneChangeAggressionSpread { get; set; } = 0.18f;
-    [YamlMember(Description = "How far ahead the destination lane must be clear, in meters, in addition to the lane change length")]
+    [YamlMember(Description = "Minimum clear distance ahead in the destination lane. Stopped traffic also reserves the whole lane-change distance. Traffic keeping pace reserves only this gap. Slower traffic reserves a linear share of the lane-change distance.")]
     public float LaneChangeGapAheadMeters { get; set; } = 25;
     [YamlMember(Description = "How far behind the destination lane must be clear, in meters")]
     public float LaneChangeGapBehindMeters { get; set; } = 20;
