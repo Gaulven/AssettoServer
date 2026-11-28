@@ -72,6 +72,7 @@ public class AiState
     private float _laneChangeLength;
     private long _laneChangeCooldownUntil;
     private long _laneChangeConsideredAt;
+    private bool _retainsPassingSpeed;
     private readonly List<int> _laneChangeWindow = [];
 
     private readonly ACServerConfiguration _configuration;
@@ -118,6 +119,7 @@ public class AiState
 
     public void Despawn()
     {
+        _retainsPassingSpeed = false;
         ClearLaneChange();
         Initialized = false;
         _spline.SlowestAiStates.Leave(CurrentSplinePointId, this);
@@ -150,11 +152,14 @@ public class AiState
     {
         bool currentlyFastLane = _spline.Points[CurrentSplinePointId].LeftId >= 0;
 
-        if (IsFastLane != currentlyFastLane)
-        {
-            IsFastLane = currentlyFastLane;
-            SetSpeed(update: true);
-        }
+        if (IsFastLane == currentlyFastLane)
+            return;
+
+        IsFastLane = currentlyFastLane;
+        if (_retainsPassingSpeed)
+            return;
+
+        SetSpeed(update: true);
     }
 
     private void SetRandomColor()
@@ -164,6 +169,7 @@ public class AiState
 
     public void Teleport(int pointId)
     {
+        _retainsPassingSpeed = false;
         ClearLaneChange();
         _laneChangeCooldownUntil = 0;
         _junctionEvaluator.Clear();
@@ -718,7 +724,14 @@ public class AiState
                 return;
         }
 
-        int side = ChooseLaneChangeSide();
+        var ai = _configuration.Extra.AiParams;
+        var maneuver = LaneChangePlanning.PlanManeuver(
+            CurrentSpeed,
+            ai.LaneChangeBaseDurationSeconds,
+            ai.LaneChangeReferenceSpeedMs,
+            ai.LaneChangeDurationSpeedExponent,
+            ai.LaneChangeAggressionSpread);
+        int side = ChooseLaneChangeSide(maneuver.LengthMeters);
         if (side == 0)
             return;
 
@@ -729,11 +742,15 @@ public class AiState
 
         _laneChangeSide = side;
         _laneChangeDistance = 0;
-        _laneChangeLength = _configuration.Extra.AiParams.LaneChangeLengthMeters;
+        _laneChangeLength = maneuver.LengthMeters;
         _laneChangeTargetPointId = neighbor;
         SetLaneChangeClaim(neighbor);
+        if (motivated)
+            _retainsPassingSpeed = true;
+
         _laneChangeActive = true;
-        Log.Debug("AI {SessionId} lane change {Direction} ({Reason})", EntryCar.SessionId, side < 0 ? "left" : "right", motivated ? "passing" : "random");
+        Log.Debug("AI {SessionId} lane change {Direction} ({Reason}), {Duration:0.0}s over {Length:0}m, aggression {Aggression:0.00}",
+            EntryCar.SessionId, side < 0 ? "left" : "right", motivated ? "passing" : "random", maneuver.DurationSeconds, maneuver.LengthMeters, maneuver.Aggression);
     }
 
     private bool CanAttemptLaneChange((AiState? ClosestAiState, float ClosestAiStateDistance, float MaxSpeed) lookahead)
@@ -769,10 +786,10 @@ public class AiState
         return (leaderSpeed < CurrentSpeed || leader.CurrentSpeed == 0) && lookahead.ClosestAiStateDistance < window;
     }
 
-    private int ChooseLaneChangeSide()
+    private int ChooseLaneChangeSide(float lengthMeters)
     {
-        bool left = LaneChangeSideIsClear(-1);
-        bool right = LaneChangeSideIsClear(1);
+        bool left = LaneChangeSideIsClear(-1, lengthMeters);
+        bool right = LaneChangeSideIsClear(1, lengthMeters);
         if (left && right)
             return Random.Shared.Next(2) == 0 ? -1 : 1;
         if (left)
@@ -783,10 +800,10 @@ public class AiState
         return 0;
     }
 
-    private bool LaneChangeSideIsClear(int side)
+    private bool LaneChangeSideIsClear(int side, float lengthMeters)
     {
         var ai = _configuration.Extra.AiParams;
-        if (!LaneChangePlanning.TryBuildWindow(_spline.Points, CurrentSplinePointId, side, ai.LaneChangeLengthMeters, ai.LaneChangeGapAheadMeters, ai.LaneChangeGapBehindMeters, _laneChangeWindow))
+        if (!LaneChangePlanning.TryBuildWindow(_spline.Points, CurrentSplinePointId, side, lengthMeters, ai.LaneChangeGapAheadMeters, ai.LaneChangeGapBehindMeters, _laneChangeWindow))
             return false;
 
         float maxPlayerDistanceSquared = ai.PlayerObstacleMaxSplineDistanceMeters * ai.PlayerObstacleMaxSplineDistanceMeters;

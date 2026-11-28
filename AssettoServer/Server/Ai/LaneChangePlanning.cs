@@ -40,6 +40,41 @@ public static class LaneChangePlanning
     }
 
     /// <summary>
+    /// One lane change. Aggression is a standard-normal score: positive is quicker.
+    /// </summary>
+    public readonly record struct LaneChangeManeuver(float DurationSeconds, float LengthMeters, float Aggression);
+
+    /// <summary>
+    /// Duration is mostly a fixed time. Speed stretches it only by <paramref name="speedExponent"/>,
+    /// and aggression, drawn from a normal curve, shortens or lengthens that time.
+    /// Distance is speed multiplied by the resulting duration.
+    /// </summary>
+    public static LaneChangeManeuver PlanManeuver(
+        float speedMs,
+        float baseDurationSeconds,
+        float referenceSpeedMs,
+        float speedExponent,
+        float aggressionSpread,
+        float? aggression = null)
+    {
+        float z = Math.Clamp(aggression ?? SampleStandardNormal(), -2.5f, 2.5f);
+        float speedRatio = referenceSpeedMs > 0.01f ? speedMs / referenceSpeedMs : 1f;
+        speedRatio = Math.Clamp(speedRatio, 0.25f, 4f);
+        float speedScale = MathF.Pow(speedRatio, speedExponent);
+        float aggressionScale = Math.Clamp(1f - aggressionSpread * z, 0.5f, 1.75f);
+        float duration = Math.Clamp(baseDurationSeconds * speedScale * aggressionScale, 1.5f, 8f);
+        float length = MathF.Max(15f, speedMs * duration);
+        return new LaneChangeManeuver(duration, length, z);
+    }
+
+    public static float SampleStandardNormal()
+    {
+        double u1 = 1.0 - Random.Shared.NextDouble();
+        double u2 = 1.0 - Random.Shared.NextDouble();
+        return (float)(Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2));
+    }
+
+    /// <summary>
     /// Unit direction of the blended path. Lane tangents only point along the road, so the
     /// sideways term is the rate at which the sine shifts from one centerline to the other.
     /// </summary>

@@ -272,8 +272,14 @@ public partial class AiParams : ObservableObject
     public float LaneWidthMeters { get; init; } = 3.0f;
     [YamlMember(Description = "Allow AI cars to change into an adjacent same-direction lane")]
     public bool EnableLaneChanges { get; set; } = true;
-    [YamlMember(Description = "Distance in meters of a lane change. The car follows a sine-shaped path over this distance")]
-    public float LaneChangeLengthMeters { get; set; } = 70;
+    [YamlMember(Description = "Lane change time in seconds for an average driver at LaneChangeReferenceSpeedKph. Distance covered is this time multiplied by the car's speed.")]
+    public float LaneChangeBaseDurationSeconds { get; set; } = 4;
+    [YamlMember(Description = "Speed at which LaneChangeBaseDurationSeconds applies. Faster cars take slightly longer and slower cars slightly less.")]
+    public float LaneChangeReferenceSpeedKph { get; set; } = 80;
+    [YamlMember(Description = "How much lane-change duration grows with speed. 0 keeps the time constant. 0.3 makes a car at double speed take about 23% longer.")]
+    public float LaneChangeDurationSpeedExponent { get; set; } = 0.3f;
+    [YamlMember(Description = "How much a lane change's aggression shortens its duration, per standard deviation. Aggression is drawn from a normal curve, so extremes are rare. 0.18 means a typically assertive change is about 18% quicker.")]
+    public float LaneChangeAggressionSpread { get; set; } = 0.18f;
     [YamlMember(Description = "How far ahead the destination lane must be clear, in meters, in addition to the lane change length")]
     public float LaneChangeGapAheadMeters { get; set; } = 25;
     [YamlMember(Description = "How far behind the destination lane must be clear, in meters")]
@@ -393,6 +399,7 @@ public partial class AiParams : ObservableObject
     [YamlIgnore] public float MaxSpeedMs => MaxSpeedKph / 3.6f;
     [YamlIgnore] public float RightLaneOffsetMs => RightLaneOffsetKph / 3.6f;
     [YamlIgnore] public float LaneChangeMinSpeedMs => LaneChangeMinSpeedKph / 3.6f;
+    [YamlIgnore] public float LaneChangeReferenceSpeedMs => LaneChangeReferenceSpeedKph / 3.6f;
     [YamlIgnore] public long LaneChangeCooldownMilliseconds => (long)(LaneChangeCooldownSeconds * 1000);
     [YamlIgnore] public int IgnoreObstaclesAfterMilliseconds => IgnoreObstaclesAfterSeconds * 1000;
     [YamlIgnore] public int AiBehaviorUpdateIntervalMilliseconds => 1000 / AiBehaviorUpdateIntervalHz;

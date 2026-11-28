@@ -21,6 +21,61 @@ public class LaneChangePlanningTests
     }
 
     [Test]
+    public void DurationStaysNearlyConstantWhileDistanceFollowsSpeed()
+    {
+        const float reference = 80f / 3.6f;
+        var slow = LaneChangePlanning.PlanManeuver(40f / 3.6f, 4f, reference, 0.3f, 0.18f, aggression: 0f);
+        var average = LaneChangePlanning.PlanManeuver(reference, 4f, reference, 0.3f, 0.18f, aggression: 0f);
+        var fast = LaneChangePlanning.PlanManeuver(130f / 3.6f, 4f, reference, 0.3f, 0.18f, aggression: 0f);
+
+        Assert.That(average.DurationSeconds, Is.EqualTo(4f).Within(1e-4));
+        Assert.That(average.LengthMeters, Is.EqualTo(reference * 4f).Within(0.1f));
+        Assert.That(slow.DurationSeconds, Is.LessThan(average.DurationSeconds));
+        Assert.That(fast.DurationSeconds, Is.GreaterThan(average.DurationSeconds));
+        Assert.That(slow.LengthMeters, Is.LessThan(average.LengthMeters));
+        Assert.That(fast.LengthMeters, Is.GreaterThan(average.LengthMeters));
+        Assert.That(fast.DurationSeconds / slow.DurationSeconds, Is.LessThan(fast.LengthMeters / slow.LengthMeters));
+    }
+
+    [Test]
+    public void AggressionShortensTheChangeAlongANormalSpread()
+    {
+        const float speed = 80f / 3.6f;
+        var relaxed = LaneChangePlanning.PlanManeuver(speed, 4f, speed, 0f, 0.18f, aggression: -1f);
+        var average = LaneChangePlanning.PlanManeuver(speed, 4f, speed, 0f, 0.18f, aggression: 0f);
+        var assertive = LaneChangePlanning.PlanManeuver(speed, 4f, speed, 0f, 0.18f, aggression: 1f);
+        var aggressive = LaneChangePlanning.PlanManeuver(speed, 4f, speed, 0f, 0.18f, aggression: 2f);
+
+        Assert.That(assertive.DurationSeconds, Is.EqualTo(4f * 0.82f).Within(1e-3));
+        Assert.That(aggressive.DurationSeconds, Is.LessThan(assertive.DurationSeconds));
+        Assert.That(relaxed.DurationSeconds, Is.GreaterThan(average.DurationSeconds));
+        Assert.That(assertive.DurationSeconds - aggressive.DurationSeconds, Is.EqualTo(average.DurationSeconds - assertive.DurationSeconds).Within(1e-3));
+    }
+
+    [Test]
+    public void SampledAggressionFollowsANormalCurve()
+    {
+        const int count = 8000;
+        double sum = 0;
+        double sumSquares = 0;
+        int withinOneSigma = 0;
+        for (int i = 0; i < count; i++)
+        {
+            float sample = LaneChangePlanning.SampleStandardNormal();
+            sum += sample;
+            sumSquares += sample * sample;
+            if (MathF.Abs(sample) <= 1f)
+                withinOneSigma++;
+        }
+
+        double mean = sum / count;
+        double variance = sumSquares / count - mean * mean;
+        Assert.That(mean, Is.EqualTo(0).Within(0.05));
+        Assert.That(Math.Sqrt(variance), Is.EqualTo(1).Within(0.05));
+        Assert.That(withinOneSigma / (double)count, Is.EqualTo(0.6827).Within(0.03));
+    }
+
+    [Test]
     public void HeadingFollowsTheLaneAtBothEndsAndYawsMidway()
     {
         Assert.That(LaneChangePlanning.WeightDerivative(0f), Is.EqualTo(0f));
