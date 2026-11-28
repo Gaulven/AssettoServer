@@ -21,6 +21,37 @@ public class LaneChangePlanningTests
     }
 
     [Test]
+    public void HeadingFollowsTheLaneAtBothEndsAndYawsMidway()
+    {
+        Assert.That(LaneChangePlanning.WeightDerivative(0f), Is.EqualTo(0f));
+        Assert.That(LaneChangePlanning.WeightDerivative(1f), Is.EqualTo(0f));
+        Assert.That(LaneChangePlanning.WeightDerivative(0.5f), Is.EqualTo(MathF.PI / 2f).Within(1e-5));
+
+        const float step = 0.001f;
+        const float progress = 0.35f;
+        float numerical = (LaneChangePlanning.Weight(progress + step) - LaneChangePlanning.Weight(progress - step)) / (2f * step);
+        Assert.That(LaneChangePlanning.WeightDerivative(progress), Is.EqualTo(numerical).Within(1e-4));
+
+        var source = Vector3.Zero;
+        var target = new Vector3(0f, 0f, 4f);
+        var along = Vector3.UnitX;
+        const float length = 70f;
+
+        var start = LaneChangePlanning.PathTangent(source, target, along, along, 0f, length, 10f, 10f);
+        var middle = LaneChangePlanning.PathTangent(source, target, along, along, 0.5f, length, 10f, 10f);
+        var end = LaneChangePlanning.PathTangent(source, target, along, along, 1f, length, 10f, 10f);
+
+        Assert.That(start.Z, Is.EqualTo(0f).Within(1e-4));
+        Assert.That(end.Z, Is.EqualTo(0f).Within(1e-4));
+        Assert.That(Vector3.Dot(start, along), Is.GreaterThan(0.99f));
+        Assert.That(Vector3.Dot(end, along), Is.GreaterThan(0.99f));
+
+        float expectedYaw = MathF.Atan((4f * MathF.PI * 0.5f) / length);
+        float yaw = MathF.Atan2(middle.Z, middle.X);
+        Assert.That(yaw, Is.EqualTo(expectedYaw).Within(1e-4));
+    }
+
+    [Test]
     public void BlendMatchesSineFromHalfPiToThreeHalfPi()
     {
         for (int i = 0; i <= 10; i++)

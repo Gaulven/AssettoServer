@@ -823,17 +823,18 @@ public class AiState
         return true;
     }
 
-    private bool TrySampleLane(int pointId, float fraction, out CatmullRom.CatmullRomPoint sample, out float camber)
+    private bool TrySampleLane(int pointId, float fraction, out CatmullRom.CatmullRomPoint sample, out float camber, out float segmentLength)
     {
         sample = default;
         camber = 0;
+        segmentLength = 0;
         if (pointId < 0 || !TryGetTangents(pointId, out var startTangent, out var endTangent))
             return false;
         if (!_junctionEvaluator.TryNext(pointId, out var nextPointId))
             return false;
 
         var points = _spline.Points;
-        float segmentLength = Vector3.Distance(points[nextPointId].Position, points[pointId].Position);
+        segmentLength = Vector3.Distance(points[nextPointId].Position, points[pointId].Position);
         if (segmentLength < 0.01f)
             return false;
 
@@ -985,15 +986,23 @@ public class AiState
         if (_laneChangeActive)
         {
             int neighbor = LaneChangePlanning.SameDirectionNeighbor(ops.Points, CurrentSplinePointId, _laneChangeSide);
-            if (neighbor >= 0 && TrySampleLane(neighbor, sourceFraction, out var targetSample, out float targetCamber))
+            if (neighbor >= 0 && TrySampleLane(neighbor, sourceFraction, out var targetSample, out float targetCamber, out float targetSegmentLength))
             {
                 SetLaneChangeClaim(neighbor);
                 _laneChangeTargetPointId = neighbor;
-                float weight = LaneChangePlanning.Weight(_laneChangeLength > 0 ? _laneChangeDistance / _laneChangeLength : 1f);
-                smoothPos.Position = Vector3.Lerp(smoothPos.Position, targetSample.Position, weight);
-                var tangent = Vector3.Lerp(smoothPos.Tangent, targetSample.Tangent, weight);
-                if (tangent.LengthSquared() > 1e-6f)
-                    smoothPos.Tangent = Vector3.Normalize(tangent);
+                float progress = _laneChangeLength > 0f ? Math.Clamp(_laneChangeDistance / _laneChangeLength, 0f, 1f) : 1f;
+                float weight = LaneChangePlanning.Weight(progress);
+                var sourcePosition = smoothPos.Position;
+                smoothPos.Position = Vector3.Lerp(sourcePosition, targetSample.Position, weight);
+                smoothPos.Tangent = LaneChangePlanning.PathTangent(
+                    sourcePosition,
+                    targetSample.Position,
+                    smoothPos.Tangent,
+                    targetSample.Tangent,
+                    progress,
+                    _laneChangeLength,
+                    _currentVecLength,
+                    targetSegmentLength);
                 camber += (targetCamber - camber) * weight;
             }
             else if (_laneChangeDistance >= _laneChangeLength * 0.5f && CommitLaneChange())

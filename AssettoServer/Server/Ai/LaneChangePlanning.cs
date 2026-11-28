@@ -28,6 +28,43 @@ public static class LaneChangePlanning
         return (1f - MathF.Cos(MathF.PI * progress)) * 0.5f;
     }
 
+    /// <summary>
+    /// Derivative of <see cref="Weight"/> with respect to progress. Zero at both ends.
+    /// </summary>
+    public static float WeightDerivative(float progress)
+    {
+        if (progress <= 0f || progress >= 1f)
+            return 0f;
+
+        return MathF.PI * 0.5f * MathF.Sin(MathF.PI * progress);
+    }
+
+    /// <summary>
+    /// Unit direction of the blended path. Lane tangents only point along the road, so the
+    /// sideways term is the rate at which the sine shifts from one centerline to the other.
+    /// </summary>
+    public static Vector3 PathTangent(
+        Vector3 sourcePosition,
+        Vector3 targetPosition,
+        Vector3 sourceTangent,
+        Vector3 targetTangent,
+        float progress,
+        float lengthMeters,
+        float sourceSegmentLength,
+        float targetSegmentLength)
+    {
+        float weight = Weight(progress);
+        float targetScale = sourceSegmentLength > 0.01f ? targetSegmentLength / sourceSegmentLength : 1f;
+        var along = ((1f - weight) * sourceTangent) + (weight * targetTangent * targetScale);
+        float lateral = lengthMeters > 0.01f ? WeightDerivative(progress) / lengthMeters : 0f;
+        var path = along + ((targetPosition - sourcePosition) * lateral);
+
+        if (path.LengthSquared() < 1e-8f)
+            return sourceTangent.LengthSquared() > 1e-8f ? Vector3.Normalize(sourceTangent) : Vector3.UnitX;
+
+        return Vector3.Normalize(path);
+    }
+
     public static int SameDirectionNeighbor(ReadOnlySpan<SplinePoint> points, int pointId, int side)
     {
         if (side == 0 || (uint)pointId >= (uint)points.Length)
