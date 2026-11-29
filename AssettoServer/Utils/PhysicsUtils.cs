@@ -10,14 +10,25 @@ public static class PhysicsUtils
     {
         return MathF.Pow(speed, 2) / (2 * deceleration);
     }
-        
-    public static float CalculateMaxCorneringSpeedSquared(float radius, float friction = 1)
+
+    public static float CalculateBrakingDistance(float fromSpeed, float toSpeed, float deceleration)
     {
-        return Gravity * friction * radius;
+        float drop = fromSpeed * fromSpeed - toSpeed * toSpeed;
+        if (drop <= 0 || deceleration <= 0)
+            return 0;
+        return drop / (2 * deceleration);
+    }
+
+    /// <summary>v² = lateralAcceleration * radius, with lateralAcceleration in m/s².</summary>
+    public static float CalculateMaxCorneringSpeedSquared(float radius, float lateralAcceleration)
+    {
+        if (radius <= 0 || lateralAcceleration <= 0)
+            return 0;
+        return lateralAcceleration * radius;
     }
     
-    public static float CalculateMaxCorneringSpeed(float radius, float friction = 1)
+    public static float CalculateMaxCorneringSpeed(float radius, float lateralAcceleration)
     {
-        return MathF.Sqrt(CalculateMaxCorneringSpeedSquared(radius, friction));
+        return MathF.Sqrt(CalculateMaxCorneringSpeedSquared(radius, lateralAcceleration));
     }
 }

@@ -27,6 +27,9 @@ public class ACServerConfigurationValidator : AbstractValidator<ACServerConfigur
                 aiParams.RuleFor(ai => ai.MaxSpeedVariationPercent).InclusiveBetween(0, 1);
                 aiParams.RuleFor(ai => ai.DefaultAcceleration).GreaterThan(0);
                 aiParams.RuleFor(ai => ai.DefaultDeceleration).GreaterThan(0);
+                aiParams.RuleFor(ai => ai.CorneringGForce).InclusiveBetween(0.01f, 1f);
+                aiParams.RuleFor(ai => ai.FastLaneCorneringGForce).InclusiveBetween(0.01f, 1f);
+                aiParams.RuleFor(ai => ai.CorneringBrakeGForce).InclusiveBetween(0.01f, 1f);
                 aiParams.RuleFor(ai => ai.NamePrefix).NotNull();
                 aiParams.RuleFor(ai => ai.IgnoreObstaclesAfterSeconds).GreaterThanOrEqualTo(0);
                 aiParams.RuleFor(ai => ai.HourlyTrafficDensity)

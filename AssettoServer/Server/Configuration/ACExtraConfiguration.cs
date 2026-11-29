@@ -298,19 +298,16 @@ public partial class AiParams : ObservableObject
     public bool WrongWayTraffic { get; set; } = true;
     
     [ObservableProperty]
-    [property: YamlMember(Description = "AI cornering speed factor. Lower = AI cars will drive slower around corners.")]
-    private float _corneringSpeedFactor = 0.65f;
-    
+    [property: YamlMember(Description = "Lateral g used to choose a corner's speed. 0.30 is a firm everyday pace. Higher values carry more speed through the same radius.")]
+    private float _corneringGForce = 0.30f;
+
     [ObservableProperty]
-    [property: YamlMember(Description = "AI cornering speed factor for fast lanes (right lanes). Lower = AI cars will drive slower around corners in fast lanes.")]
-    private float _rightLaneCorneringSpeedFactor = 0.65f;
+    [property: YamlMember(Description = "Lateral g used in the fast lane. Slightly higher than CorneringGForce so fast-lane traffic can pass. 0.35 is a bit more assertive.")]
+    private float _fastLaneCorneringGForce = 0.35f;
+
     [ObservableProperty]
-    [property: YamlMember(Description = "AI cornering brake distance factor. Lower = AI cars will brake later for corners.")]
-    private float _corneringBrakeDistanceFactor = 3;
-    
-    [ObservableProperty]
-    [property: YamlMember(Description = "AI cornering brake force factor. This is multiplied with DefaultDeceleration. Lower = AI cars will brake less hard for corners.")]
-    private float _corneringBrakeForceFactor = 0.5f;
+    [property: YamlMember(Description = "Braking g used to arrive at corner speed. The car starts braking at the distance this rate requires. 0.15 is a comfortable stop.")]
+    private float _corneringBrakeGForce = 0.15f;
     
     [YamlMember(Description = "Name prefix for AI cars. Names will be in the form of '<NamePrefix> <SessionId>'")]
     public string NamePrefix { get; init; } = "Traffic";
@@ -365,10 +362,6 @@ public partial class AiParams : ObservableObject
             Deceleration = 8.5f,
             AllowedLanes = new List<LaneSpawnBehavior> { LaneSpawnBehavior.Left, LaneSpawnBehavior.Middle, LaneSpawnBehavior.Right },
             MaxOverbooking = 1,
-            CorneringSpeedFactor = 0.5f,
-            RightLaneCorneringSpeedFactor = 0.6f,
-            CorneringBrakeDistanceFactor = 3,
-            CorneringBrakeForceFactor = 0.5f,
             EngineIdleRpm = 800,
             EngineMaxRpm = 3000,
             MaxLaneCount = 2,
@@ -422,14 +415,6 @@ public class CarSpecificOverrides
     public float? Acceleration { get; init; }
     [YamlMember(Description = "AI car acceleration for obstacle/collision detection (m/s^2)")]
     public float? Deceleration { get; init; }
-    [YamlMember(Description = "AI cornering speed factor. Lower = AI cars will drive slower around corners.")]
-    public float? CorneringSpeedFactor { get; init; }
-    [YamlMember(Description = "AI cornering speed factor for fast lanes (right lanes). Lower = AI cars will drive slower around corners in fast lanes.")]
-    public float? RightLaneCorneringSpeedFactor { get; init; }
-    [YamlMember(Description = "AI cornering brake distance factor. Lower = AI cars will brake later for corners.")]
-    public float? CorneringBrakeDistanceFactor { get; init; }
-    [YamlMember(Description = "AI cornering brake force factor. This is multiplied with Deceleration. Lower = AI cars will brake less hard for corners.")]
-    public float? CorneringBrakeForceFactor { get; init; }
     [YamlMember(Description = "Tyre diameter of AI cars in meters, shouldn't have to be changed unless cars are creating lots of smoke.")]
     public float? TyreDiameterMeters { get; set; }
     [YamlMember(Description = "Maximum number of AI states for a car slot of this car model")]
