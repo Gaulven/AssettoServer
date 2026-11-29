@@ -40,9 +40,30 @@ public static class LaneChangePlanning
     }
 
     /// <summary>
+    /// Reference speeds below this are treated as equal to the car's speed, so the ratio stays 1.
+    /// </summary>
+    private const float MinimumReferenceSpeedMs = 0.01f;
+
+    /// <summary>
     /// One lane change. Aggression is a standard-normal score: positive is quicker.
     /// </summary>
     public readonly record struct LaneChangeManeuver(float DurationSeconds, float LengthMeters, float Aggression);
+
+    /// <summary>
+    /// Clamps applied while planning a lane change. These bound the normal curve, the speed ratio, and the resulting time and distance.
+    /// </summary>
+    public readonly record struct ManeuverLimits(
+        float MaxAggression,
+        float MinSpeedRatio,
+        float MaxSpeedRatio,
+        float MinDurationScale,
+        float MaxDurationScale,
+        float MinDurationSeconds,
+        float MaxDurationSeconds,
+        float MinLengthMeters)
+    {
+        public static ManeuverLimits Default { get; } = new(2.5f, 0.25f, 4f, 0.5f, 1.75f, 1.5f, 8f, 15f);
+    }
 
     /// <summary>
     /// Duration is mostly a fixed time. Speed stretches it only by <paramref name="speedExponent"/>,
@@ -55,15 +76,16 @@ public static class LaneChangePlanning
         float referenceSpeedMs,
         float speedExponent,
         float aggressionSpread,
+        ManeuverLimits limits,
         float? aggression = null)
     {
-        float z = Math.Clamp(aggression ?? SampleStandardNormal(), -2.5f, 2.5f);
-        float speedRatio = referenceSpeedMs > 0.01f ? speedMs / referenceSpeedMs : 1f;
-        speedRatio = Math.Clamp(speedRatio, 0.25f, 4f);
+        float z = Math.Clamp(aggression ?? SampleStandardNormal(), -limits.MaxAggression, limits.MaxAggression);
+        float speedRatio = referenceSpeedMs > MinimumReferenceSpeedMs ? speedMs / referenceSpeedMs : 1f;
+        speedRatio = Math.Clamp(speedRatio, limits.MinSpeedRatio, limits.MaxSpeedRatio);
         float speedScale = MathF.Pow(speedRatio, speedExponent);
-        float aggressionScale = Math.Clamp(1f - aggressionSpread * z, 0.5f, 1.75f);
-        float duration = Math.Clamp(baseDurationSeconds * speedScale * aggressionScale, 1.5f, 8f);
-        float length = MathF.Max(15f, speedMs * duration);
+        float durationScale = Math.Clamp(1f - aggressionSpread * z, limits.MinDurationScale, limits.MaxDurationScale);
+        float duration = Math.Clamp(baseDurationSeconds * speedScale * durationScale, limits.MinDurationSeconds, limits.MaxDurationSeconds);
+        float length = MathF.Max(limits.MinLengthMeters, speedMs * duration);
         return new LaneChangeManeuver(duration, length, z);
     }
 

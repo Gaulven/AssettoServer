@@ -48,6 +48,8 @@ public class AiState
     private const float WalkingSpeed = 10 / 3.6f;
     private const float CornerBrakeJerk = 1.5f;
     private const float MaxCornerBrakeG = 0.4f;
+    private const float ClosingDistanceScale = 2f;
+    private const float ClosingDistancePaddingMeters = 20f;
 
     private Vector3 _startTangent;
     private Vector3 _endTangent;
@@ -369,7 +371,7 @@ public class AiState
         var points = _spline.Points;
         var junctions = _spline.Junctions;
         
-        float obstacleHorizon = PhysicsUtils.CalculateBrakingDistance(CurrentSpeed, EntryCar.AiDeceleration) * 2 + 20;
+        float obstacleHorizon = ClosingDistance(CurrentSpeed);
         float lateralG = IsFastLane
             ? _configuration.Extra.AiParams.FastLaneCorneringGForce
             : _configuration.Extra.AiParams.CorneringGForce;
@@ -622,7 +624,7 @@ public class AiState
         bool hasObstacle = false;
 
         var splineLookahead = SplineLookahead();
-        ConsiderLaneChange(splineLookahead);
+        ConsiderLaneChange(splineLookahead.ClosestAiState, splineLookahead.ClosestAiStateDistance);
 
         var aiLookahead = splineLookahead;
         float corneringMaxSpeed = splineLookahead.MaxSpeed;
@@ -649,12 +651,9 @@ public class AiState
             float playerSpeed = playerObstacle.entryCar.Status.Velocity.Length();
 
             if (playerSpeed < 0.1f)
-            {
                 playerSpeed = 0;
-            }
 
-            if ((playerSpeed < CurrentSpeed || playerSpeed == 0)
-                && playerObstacle.distance < PhysicsUtils.CalculateBrakingDistance(CurrentSpeed - playerSpeed, EntryCar.AiDeceleration) * 2 + 20)
+            if (IsClosingOn(playerSpeed, playerObstacle.distance))
             {
                 targetSpeed = Math.Max(WalkingSpeed, playerSpeed);
                 hasObstacle = true;
@@ -662,11 +661,10 @@ public class AiState
         }
         else if (aiLookahead.ClosestAiState != null)
         {
-            float closestTargetSpeed = Math.Min(aiLookahead.ClosestAiState.CurrentSpeed, aiLookahead.ClosestAiState.TargetSpeed);
-            if ((closestTargetSpeed < CurrentSpeed || aiLookahead.ClosestAiState.CurrentSpeed == 0)
-                && aiLookahead.ClosestAiStateDistance < PhysicsUtils.CalculateBrakingDistance(CurrentSpeed - closestTargetSpeed, EntryCar.AiDeceleration) * 2 + 20)
+            float leaderSpeed = FollowSpeed(aiLookahead.ClosestAiState);
+            if (IsClosingOn(leaderSpeed, aiLookahead.ClosestAiStateDistance))
             {
-                targetSpeed = Math.Max(WalkingSpeed, closestTargetSpeed);
+                targetSpeed = Math.Max(WalkingSpeed, leaderSpeed);
                 hasObstacle = true;
             }
         }
@@ -790,12 +788,42 @@ public class AiState
         return next;
     }
 
-    private void ConsiderLaneChange((AiState? ClosestAiState, float ClosestAiStateDistance, float MaxSpeed, float CornerDeceleration) lookahead)
+    /// <summary>
+    /// Distance at which a vehicle ahead, approached at <paramref name="relativeSpeed"/>, is close enough to react to.
+    /// </summary>
+    private float ClosingDistance(float relativeSpeed)
+        => PhysicsUtils.CalculateBrakingDistance(relativeSpeed, EntryCar.AiDeceleration) * ClosingDistanceScale + ClosingDistancePaddingMeters;
+
+    /// <summary>
+    /// True when a slower vehicle, or a stopped one, is inside <see cref="ClosingDistance"/>.
+    /// A speed of zero counts as stopped, including when this car is also stopped.
+    /// </summary>
+    private bool IsClosingOn(float otherSpeed, float distance)
     {
-        if (!CanAttemptLaneChange(lookahead))
+        if (otherSpeed > 0f && otherSpeed >= CurrentSpeed)
+            return false;
+
+        return distance < ClosingDistance(CurrentSpeed - otherSpeed);
+    }
+
+    /// <summary>
+    /// Speed another AI car is holding for the purpose of following or passing.
+    /// A stopped car is zero even when its target speed is still set.
+    /// </summary>
+    private static float FollowSpeed(AiState car)
+    {
+        if (car.CurrentSpeed == 0)
+            return 0;
+
+        return Math.Min(car.CurrentSpeed, car.TargetSpeed);
+    }
+
+    private void ConsiderLaneChange(AiState? closestAiState, float closestAiStateDistance)
+    {
+        if (!CanAttemptLaneChange(closestAiState, closestAiStateDistance))
             return;
 
-        bool motivated = IsMotivatedToChangeLanes(lookahead);
+        bool motivated = IsMotivatedToChangeLanes(closestAiState, closestAiStateDistance);
         if (!motivated)
         {
             long now = _sessionManager.ServerTimeMilliseconds;
@@ -815,7 +843,16 @@ public class AiState
             ai.LaneChangeBaseDurationSeconds,
             ai.LaneChangeReferenceSpeedMs,
             ai.LaneChangeDurationSpeedExponent,
-            ai.LaneChangeAggressionSpread);
+            ai.LaneChangeAggressionSpread,
+            new LaneChangePlanning.ManeuverLimits(
+                ai.LaneChangeMaxAggression,
+                ai.LaneChangeMinSpeedRatio,
+                ai.LaneChangeMaxSpeedRatio,
+                ai.LaneChangeMinDurationScale,
+                ai.LaneChangeMaxDurationScale,
+                ai.LaneChangeMinDurationSeconds,
+                ai.LaneChangeMaxDurationSeconds,
+                ai.LaneChangeMinLengthMeters));
         int side = ChooseLaneChangeSide(maneuver.LengthMeters);
         if (side == 0)
             return;
@@ -838,7 +875,7 @@ public class AiState
             EntryCar.SessionId, side < 0 ? "left" : "right", motivated ? "passing" : "random", maneuver.DurationSeconds, maneuver.LengthMeters, maneuver.Aggression);
     }
 
-    private bool CanAttemptLaneChange((AiState? ClosestAiState, float ClosestAiStateDistance, float MaxSpeed, float CornerDeceleration) lookahead)
+    private bool CanAttemptLaneChange(AiState? closestAiState, float closestAiStateDistance)
     {
         var ai = _configuration.Extra.AiParams;
         if (!ai.EnableLaneChanges || _laneChangeActive)
@@ -851,7 +888,7 @@ public class AiState
             return false;
         if (_nextJunctionId >= 0)
             return false;
-        if (lookahead.ClosestAiState != null && lookahead.ClosestAiStateDistance < _minObstacleDistance)
+        if (closestAiState != null && closestAiStateDistance < _minObstacleDistance)
             return false;
         if (IsLaneChangeForbiddenHere())
             return false;
@@ -874,18 +911,12 @@ public class AiState
         return false;
     }
 
-    private bool IsMotivatedToChangeLanes((AiState? ClosestAiState, float ClosestAiStateDistance, float MaxSpeed, float CornerDeceleration) lookahead)
+    private bool IsMotivatedToChangeLanes(AiState? leader, float leaderDistance)
     {
-        var leader = lookahead.ClosestAiState;
         if (leader == null)
             return false;
 
-        float leaderSpeed = Math.Min(leader.CurrentSpeed, leader.TargetSpeed);
-        if (leader.CurrentSpeed == 0)
-            leaderSpeed = 0;
-
-        float window = PhysicsUtils.CalculateBrakingDistance(CurrentSpeed - leaderSpeed, EntryCar.AiDeceleration) * 2 + 20;
-        return (leaderSpeed < CurrentSpeed || leader.CurrentSpeed == 0) && lookahead.ClosestAiStateDistance < window;
+        return IsClosingOn(FollowSpeed(leader), leaderDistance);
     }
 
     private int ChooseLaneChangeSide(float lengthMeters)

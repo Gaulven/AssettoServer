@@ -24,9 +24,10 @@ public class LaneChangePlanningTests
     public void DurationStaysNearlyConstantWhileDistanceFollowsSpeed()
     {
         const float reference = 80f / 3.6f;
-        var slow = LaneChangePlanning.PlanManeuver(40f / 3.6f, 4f, reference, 0.3f, 0.18f, aggression: 0f);
-        var average = LaneChangePlanning.PlanManeuver(reference, 4f, reference, 0.3f, 0.18f, aggression: 0f);
-        var fast = LaneChangePlanning.PlanManeuver(130f / 3.6f, 4f, reference, 0.3f, 0.18f, aggression: 0f);
+        var limits = LaneChangePlanning.ManeuverLimits.Default;
+        var slow = LaneChangePlanning.PlanManeuver(40f / 3.6f, 4f, reference, 0.3f, 0.18f, limits, aggression: 0f);
+        var average = LaneChangePlanning.PlanManeuver(reference, 4f, reference, 0.3f, 0.18f, limits, aggression: 0f);
+        var fast = LaneChangePlanning.PlanManeuver(130f / 3.6f, 4f, reference, 0.3f, 0.18f, limits, aggression: 0f);
 
         Assert.That(average.DurationSeconds, Is.EqualTo(4f).Within(1e-4));
         Assert.That(average.LengthMeters, Is.EqualTo(reference * 4f).Within(0.1f));
@@ -41,15 +42,39 @@ public class LaneChangePlanningTests
     public void AggressionShortensTheChangeAlongANormalSpread()
     {
         const float speed = 80f / 3.6f;
-        var relaxed = LaneChangePlanning.PlanManeuver(speed, 4f, speed, 0f, 0.18f, aggression: -1f);
-        var average = LaneChangePlanning.PlanManeuver(speed, 4f, speed, 0f, 0.18f, aggression: 0f);
-        var assertive = LaneChangePlanning.PlanManeuver(speed, 4f, speed, 0f, 0.18f, aggression: 1f);
-        var aggressive = LaneChangePlanning.PlanManeuver(speed, 4f, speed, 0f, 0.18f, aggression: 2f);
+        var limits = LaneChangePlanning.ManeuverLimits.Default;
+        var relaxed = LaneChangePlanning.PlanManeuver(speed, 4f, speed, 0f, 0.18f, limits, aggression: -1f);
+        var average = LaneChangePlanning.PlanManeuver(speed, 4f, speed, 0f, 0.18f, limits, aggression: 0f);
+        var assertive = LaneChangePlanning.PlanManeuver(speed, 4f, speed, 0f, 0.18f, limits, aggression: 1f);
+        var aggressive = LaneChangePlanning.PlanManeuver(speed, 4f, speed, 0f, 0.18f, limits, aggression: 2f);
 
         Assert.That(assertive.DurationSeconds, Is.EqualTo(4f * 0.82f).Within(1e-3));
         Assert.That(aggressive.DurationSeconds, Is.LessThan(assertive.DurationSeconds));
         Assert.That(relaxed.DurationSeconds, Is.GreaterThan(average.DurationSeconds));
         Assert.That(assertive.DurationSeconds - aggressive.DurationSeconds, Is.EqualTo(average.DurationSeconds - assertive.DurationSeconds).Within(1e-3));
+    }
+
+    [Test]
+    public void ConfiguredLimitsCapDurationLengthAndAggression()
+    {
+        const float speed = 80f / 3.6f;
+        var cappedTime = LaneChangePlanning.ManeuverLimits.Default with
+        {
+            MaxDurationSeconds = 3f,
+            MinLengthMeters = 50f
+        };
+        var slow = LaneChangePlanning.PlanManeuver(1f, 4f, speed, 0f, 0f, cappedTime, aggression: 0f);
+        Assert.That(slow.DurationSeconds, Is.EqualTo(3f).Within(1e-4));
+        Assert.That(slow.LengthMeters, Is.EqualTo(50f).Within(1e-3));
+
+        var cappedAggression = LaneChangePlanning.ManeuverLimits.Default with
+        {
+            MaxAggression = 1f
+        };
+        var extreme = LaneChangePlanning.PlanManeuver(speed, 4f, speed, 0f, 0.18f, cappedAggression, aggression: 5f);
+        var assertive = LaneChangePlanning.PlanManeuver(speed, 4f, speed, 0f, 0.18f, cappedAggression, aggression: 1f);
+        Assert.That(extreme.DurationSeconds, Is.EqualTo(assertive.DurationSeconds).Within(1e-4));
+        Assert.That(extreme.Aggression, Is.EqualTo(1f).Within(1e-4));
     }
 
     [Test]
