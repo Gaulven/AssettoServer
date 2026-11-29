@@ -768,8 +768,25 @@ public class AiState
             return false;
         if (lookahead.ClosestAiState != null && lookahead.ClosestAiStateDistance < _minObstacleDistance)
             return false;
+        if (IsLaneChangeForbiddenHere())
+            return false;
 
         return true;
+    }
+
+    private bool IsLaneChangeForbiddenHere()
+    {
+        var spheres = _configuration.Extra.AiParams.LaneChangeForbiddenSpheres;
+        if (spheres == null)
+            return false;
+
+        foreach (var sphere in spheres)
+        {
+            if (Vector3.DistanceSquared(Status.Position, sphere.Center) < sphere.RadiusMeters * sphere.RadiusMeters)
+                return true;
+        }
+
+        return false;
     }
 
     private bool IsMotivatedToChangeLanes((AiState? ClosestAiState, float ClosestAiStateDistance, float MaxSpeed) lookahead)

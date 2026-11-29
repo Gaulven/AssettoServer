@@ -290,6 +290,8 @@ public partial class AiParams : ObservableObject
     public float LaneChangeCooldownSeconds { get; set; } = 15;
     [YamlMember(Description = "AI cars below this speed will not start a lane change")]
     public float LaneChangeMinSpeedKph { get; set; } = 40;
+    [YamlMember(Description = "AI cars inside these areas will not start a lane change")]
+    public List<Sphere>? LaneChangeForbiddenSpheres { get; set; }
     [YamlMember(Description = "Enable two way traffic. This will allow AI cars to spawn in lanes with the opposite direction of travel to the player.")]
     public bool TwoWayTraffic { get; set; } = false;
     [YamlMember(Description = "Enable traffic spawning if the player is driving the wrong way. Only takes effect when TwoWayTraffic is set to false.")]
