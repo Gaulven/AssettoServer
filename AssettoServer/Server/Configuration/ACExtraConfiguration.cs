@@ -270,25 +270,60 @@ public partial class AiParams : ObservableObject
     
     [YamlMember(Description = "Lane width for adjacent lane detection")]
     public float LaneWidthMeters { get; init; } = 3.0f;
+    [YamlMember(Description = "Allow AI cars to change into an adjacent same-direction lane")]
+    public bool EnableLaneChanges { get; set; } = true;
+    [YamlMember(Description = "Lane change time in seconds for an average driver at LaneChangeReferenceSpeedKph. Distance covered is this time multiplied by the car's speed.")]
+    public float LaneChangeBaseDurationSeconds { get; set; } = 4;
+    [YamlMember(Description = "Speed at which LaneChangeBaseDurationSeconds applies. Faster cars take slightly longer and slower cars slightly less.")]
+    public float LaneChangeReferenceSpeedKph { get; set; } = 80;
+    [YamlMember(Description = "How much lane-change duration grows with speed. 0 keeps the time constant. 0.3 makes a car at double speed take about 23% longer.")]
+    public float LaneChangeDurationSpeedExponent { get; set; } = 0.3f;
+    [YamlMember(Description = "How much a lane change's aggression shortens its duration, per standard deviation. Aggression is drawn from a normal curve, so extremes are rare. 0.18 means a typically assertive change is about 18% quicker.")]
+    public float LaneChangeAggressionSpread { get; set; } = 0.18f;
+    [YamlMember(Description = "Largest aggression, in standard deviations, applied to a lane change. Samples past this are clamped. 2.5 keeps a rare tail from becoming a very short or very long change.")]
+    public float LaneChangeMaxAggression { get; set; } = 2.5f;
+    [YamlMember(Description = "Slowest speed, divided by LaneChangeReferenceSpeedKph, that still shortens a lane change. A car slower than this fraction uses this ratio.")]
+    public float LaneChangeMinSpeedRatio { get; set; } = 0.25f;
+    [YamlMember(Description = "Fastest speed, divided by LaneChangeReferenceSpeedKph, that still lengthens a lane change. A car faster than this fraction uses this ratio.")]
+    public float LaneChangeMaxSpeedRatio { get; set; } = 4f;
+    [YamlMember(Description = "Shortest lane change as a fraction of the speed-scaled duration. Aggression cannot make a change quicker than this.")]
+    public float LaneChangeMinDurationScale { get; set; } = 0.5f;
+    [YamlMember(Description = "Longest lane change as a fraction of the speed-scaled duration. A relaxed driver cannot take longer than this.")]
+    public float LaneChangeMaxDurationScale { get; set; } = 1.75f;
+    [YamlMember(Description = "Shortest lane change, in seconds, after speed and aggression are applied.")]
+    public float LaneChangeMinDurationSeconds { get; set; } = 1.5f;
+    [YamlMember(Description = "Longest lane change, in seconds, after speed and aggression are applied.")]
+    public float LaneChangeMaxDurationSeconds { get; set; } = 8f;
+    [YamlMember(Description = "Shortest lane change, in meters. A slow car still covers at least this distance.")]
+    public float LaneChangeMinLengthMeters { get; set; } = 15f;
+    [YamlMember(Description = "Minimum clear distance ahead in the destination lane. Stopped traffic also reserves the whole lane-change distance. Traffic keeping pace reserves only this gap. Slower traffic reserves a linear share of the lane-change distance.")]
+    public float LaneChangeGapAheadMeters { get; set; } = 25;
+    [YamlMember(Description = "How far behind the destination lane must be clear, in meters")]
+    public float LaneChangeGapBehindMeters { get; set; } = 20;
+    [YamlMember(Description = "Chance per second that a cruising AI car starts a lane change when an adjacent lane is clear")]
+    public float LaneChangeRandomChancePerSecond { get; set; } = 0.04f;
+    [YamlMember(Description = "Minimum time between lane changes for one AI car")]
+    public float LaneChangeCooldownSeconds { get; set; } = 15;
+    [YamlMember(Description = "AI cars below this speed will not start a lane change")]
+    public float LaneChangeMinSpeedKph { get; set; } = 40;
+    [YamlMember(Description = "AI cars inside these areas will not start a lane change")]
+    public List<Sphere>? LaneChangeForbiddenSpheres { get; set; }
     [YamlMember(Description = "Enable two way traffic. This will allow AI cars to spawn in lanes with the opposite direction of travel to the player.")]
     public bool TwoWayTraffic { get; set; } = false;
     [YamlMember(Description = "Enable traffic spawning if the player is driving the wrong way. Only takes effect when TwoWayTraffic is set to false.")]
     public bool WrongWayTraffic { get; set; } = true;
     
     [ObservableProperty]
-    [property: YamlMember(Description = "AI cornering speed factor. Lower = AI cars will drive slower around corners.")]
-    private float _corneringSpeedFactor = 0.65f;
-    
+    [property: YamlMember(Description = "Lateral g used to choose a corner's speed. 0.30 is a firm everyday pace. Higher values carry more speed through the same radius.")]
+    private float _corneringGForce = 0.30f;
+
     [ObservableProperty]
-    [property: YamlMember(Description = "AI cornering speed factor for fast lanes (right lanes). Lower = AI cars will drive slower around corners in fast lanes.")]
-    private float _rightLaneCorneringSpeedFactor = 0.65f;
+    [property: YamlMember(Description = "Lateral g used in the fast lane. Slightly higher than CorneringGForce so fast-lane traffic can pass. 0.35 is a bit more assertive.")]
+    private float _fastLaneCorneringGForce = 0.35f;
+
     [ObservableProperty]
-    [property: YamlMember(Description = "AI cornering brake distance factor. Lower = AI cars will brake later for corners.")]
-    private float _corneringBrakeDistanceFactor = 3;
-    
-    [ObservableProperty]
-    [property: YamlMember(Description = "AI cornering brake force factor. This is multiplied with DefaultDeceleration. Lower = AI cars will brake less hard for corners.")]
-    private float _corneringBrakeForceFactor = 0.5f;
+    [property: YamlMember(Description = "Braking g used to arrive at corner speed. The car starts braking at the distance this rate requires. 0.15 is a comfortable stop.")]
+    private float _corneringBrakeGForce = 0.15f;
     
     [YamlMember(Description = "Name prefix for AI cars. Names will be in the form of '<NamePrefix> <SessionId>'")]
     public string NamePrefix { get; init; } = "Traffic";
@@ -343,10 +378,6 @@ public partial class AiParams : ObservableObject
             Deceleration = 8.5f,
             AllowedLanes = new List<LaneSpawnBehavior> { LaneSpawnBehavior.Left, LaneSpawnBehavior.Middle, LaneSpawnBehavior.Right },
             MaxOverbooking = 1,
-            CorneringSpeedFactor = 0.5f,
-            RightLaneCorneringSpeedFactor = 0.6f,
-            CorneringBrakeDistanceFactor = 3,
-            CorneringBrakeForceFactor = 0.5f,
             EngineIdleRpm = 800,
             EngineMaxRpm = 3000,
             MaxLaneCount = 2,
@@ -378,6 +409,9 @@ public partial class AiParams : ObservableObject
     [YamlIgnore] public int MaxCollisionStopTimeMilliseconds => MaxCollisionStopTimeSeconds * 1000;
     [YamlIgnore] public float MaxSpeedMs => MaxSpeedKph / 3.6f;
     [YamlIgnore] public float RightLaneOffsetMs => RightLaneOffsetKph / 3.6f;
+    [YamlIgnore] public float LaneChangeMinSpeedMs => LaneChangeMinSpeedKph / 3.6f;
+    [YamlIgnore] public float LaneChangeReferenceSpeedMs => LaneChangeReferenceSpeedKph / 3.6f;
+    [YamlIgnore] public long LaneChangeCooldownMilliseconds => (long)(LaneChangeCooldownSeconds * 1000);
     [YamlIgnore] public int IgnoreObstaclesAfterMilliseconds => IgnoreObstaclesAfterSeconds * 1000;
     [YamlIgnore] public int AiBehaviorUpdateIntervalMilliseconds => 1000 / AiBehaviorUpdateIntervalHz;
 }
@@ -397,14 +431,6 @@ public class CarSpecificOverrides
     public float? Acceleration { get; init; }
     [YamlMember(Description = "AI car acceleration for obstacle/collision detection (m/s^2)")]
     public float? Deceleration { get; init; }
-    [YamlMember(Description = "AI cornering speed factor. Lower = AI cars will drive slower around corners.")]
-    public float? CorneringSpeedFactor { get; init; }
-    [YamlMember(Description = "AI cornering speed factor for fast lanes (right lanes). Lower = AI cars will drive slower around corners in fast lanes.")]
-    public float? RightLaneCorneringSpeedFactor { get; init; }
-    [YamlMember(Description = "AI cornering brake distance factor. Lower = AI cars will brake later for corners.")]
-    public float? CorneringBrakeDistanceFactor { get; init; }
-    [YamlMember(Description = "AI cornering brake force factor. This is multiplied with Deceleration. Lower = AI cars will brake less hard for corners.")]
-    public float? CorneringBrakeForceFactor { get; init; }
     [YamlMember(Description = "Tyre diameter of AI cars in meters, shouldn't have to be changed unless cars are creating lots of smoke.")]
     public float? TyreDiameterMeters { get; set; }
     [YamlMember(Description = "Maximum number of AI states for a car slot of this car model")]

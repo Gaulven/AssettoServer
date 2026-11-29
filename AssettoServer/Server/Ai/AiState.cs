@@ -46,6 +46,10 @@ public class AiState
     public EntryCar EntryCar { get; }
 
     private const float WalkingSpeed = 10 / 3.6f;
+    private const float CornerBrakeJerk = 1.5f;
+    private const float MaxCornerBrakeG = 0.4f;
+    private const float ClosingDistanceScale = 2f;
+    private const float ClosingDistancePaddingMeters = 20f;
 
     private Vector3 _startTangent;
     private Vector3 _endTangent;
@@ -53,6 +57,8 @@ public class AiState
     private float _currentVecLength;
     private float _currentVecProgress;
     private long _lastTick;
+    private float _cornerLongitudinalAcceleration;
+    private long _cornerBrakeSlewAt;
     private bool _stoppedForObstacle;
     private long _stoppedForObstacleSince;
     private long _ignoreObstaclesUntil;
@@ -64,6 +70,16 @@ public class AiState
     private bool _junctionPassed;
     private float _endIndicatorDistance;
     private float _minObstacleDistance;
+    private bool _laneChangeActive;
+    private int _laneChangeSide;
+    private int _laneChangeTargetPointId = -1;
+    private int _laneChangeClaimPointId = -1;
+    private float _laneChangeDistance;
+    private float _laneChangeLength;
+    private long _laneChangeCooldownUntil;
+    private long _laneChangeConsideredAt;
+    private bool _retainsPassingSpeed;
+    private readonly List<LaneChangePlanning.LaneWindowPoint> _laneChangeWindow = [];
 
     private readonly ACServerConfiguration _configuration;
     private readonly SessionManager _sessionManager;
@@ -109,6 +125,8 @@ public class AiState
 
     public void Despawn()
     {
+        _retainsPassingSpeed = false;
+        ClearLaneChange();
         Initialized = false;
         _spline.SlowestAiStates.Leave(CurrentSplinePointId, this);
     }
@@ -140,11 +158,14 @@ public class AiState
     {
         bool currentlyFastLane = _spline.Points[CurrentSplinePointId].LeftId >= 0;
 
-        if (IsFastLane != currentlyFastLane)
-        {
-            IsFastLane = currentlyFastLane;
-            SetSpeed(update: true);
-        }
+        if (IsFastLane == currentlyFastLane)
+            return;
+
+        IsFastLane = currentlyFastLane;
+        if (_retainsPassingSpeed)
+            return;
+
+        SetSpeed(update: true);
     }
 
     private void SetRandomColor()
@@ -154,6 +175,9 @@ public class AiState
 
     public void Teleport(int pointId)
     {
+        _retainsPassingSpeed = false;
+        ClearLaneChange();
+        _laneChangeCooldownUntil = 0;
         _junctionEvaluator.Clear();
         CurrentSplinePointId = pointId;
         if (!_junctionEvaluator.TryNext(CurrentSplinePointId, out var nextPointId))
@@ -199,28 +223,31 @@ public class AiState
 
     private void CalculateTangents()
     {
-        if (!_junctionEvaluator.TryNext(CurrentSplinePointId, out var nextPointId))
+        if (!TryGetTangents(CurrentSplinePointId, out _startTangent, out _endTangent))
             throw new InvalidOperationException("Cannot get next spline point");
+    }
+
+    private bool TryGetTangents(int pointId, out Vector3 startTangent, out Vector3 endTangent)
+    {
+        startTangent = default;
+        endTangent = default;
+
+        if (!_junctionEvaluator.TryNext(pointId, out var nextPointId))
+            return false;
 
         var points = _spline.Points;
-        
-        if (_junctionEvaluator.TryPrevious(CurrentSplinePointId, out var previousPointId))
-        {
-            _startTangent = (points[nextPointId].Position - points[previousPointId].Position) * 0.5f;
-        }
-        else
-        {
-            _startTangent = (points[nextPointId].Position - points[CurrentSplinePointId].Position) * 0.5f;
-        }
 
-        if (_junctionEvaluator.TryNext(CurrentSplinePointId, out var nextNextPointId, 2))
-        {
-            _endTangent = (points[nextNextPointId].Position - points[CurrentSplinePointId].Position) * 0.5f;
-        }
+        if (_junctionEvaluator.TryPrevious(pointId, out var previousPointId))
+            startTangent = (points[nextPointId].Position - points[previousPointId].Position) * 0.5f;
         else
-        {
-            _endTangent = (points[nextPointId].Position - points[CurrentSplinePointId].Position) * 0.5f;
-        }
+            startTangent = (points[nextPointId].Position - points[pointId].Position) * 0.5f;
+
+        if (_junctionEvaluator.TryNext(pointId, out var nextNextPointId, 2))
+            endTangent = (points[nextNextPointId].Position - points[pointId].Position) * 0.5f;
+        else
+            endTangent = (points[nextPointId].Position - points[pointId].Position) * 0.5f;
+
+        return true;
     }
 
     private bool Move(float progress)
@@ -339,21 +366,66 @@ public class AiState
         return isAllowedLane;
     }
 
-    private (AiState? ClosestAiState, float ClosestAiStateDistance, float MaxSpeed) SplineLookahead()
+    private (AiState? ClosestAiState, float ClosestAiStateDistance, float MaxSpeed, float CornerDeceleration) SplineLookahead(int startPointId = -1, bool updateIndicators = true)
     {
         var points = _spline.Points;
         var junctions = _spline.Junctions;
         
-        float maxBrakingDistance = PhysicsUtils.CalculateBrakingDistance(CurrentSpeed, EntryCar.AiDeceleration) * 2 + 20;
+        float obstacleHorizon = ClosingDistance(CurrentSpeed);
+        float lateralG = IsFastLane
+            ? _configuration.Extra.AiParams.FastLaneCorneringGForce
+            : _configuration.Extra.AiParams.CorneringGForce;
+        float lateralAccel = lateralG * PhysicsUtils.Gravity;
+        float brakeAccel = _configuration.Extra.AiParams.CorneringBrakeGForce * PhysicsUtils.Gravity;
+        float maxBrakeAccel = MaxCornerBrakeG * PhysicsUtils.Gravity;
+        float referenceSpeed = MathF.Max(CurrentSpeed, InitialMaxSpeed);
+        float cornerHorizon = PhysicsUtils.CalculateBrakingDistance(referenceSpeed, brakeAccel);
+        float horizon = MathF.Max(obstacleHorizon, cornerHorizon);
+
         AiState? closestAiState = null;
         float closestAiStateDistance = float.MaxValue;
         bool junctionFound = false;
         float distanceTravelled = 0;
-        var pointId = CurrentSplinePointId;
-        ref readonly var point = ref points[pointId]; 
+        if (startPointId < 0 || startPointId >= points.Length)
+            startPointId = CurrentSplinePointId;
+        var pointId = startPointId;
+        ref readonly var point = ref points[pointId];
         float maxSpeed = float.MaxValue;
+        float demandedDecel = 0;
         float currentSpeedSquared = CurrentSpeed * CurrentSpeed;
-        while (distanceTravelled < maxBrakingDistance)
+
+        void ConsiderCorner(float radius, float distance)
+        {
+            if (distance > cornerHorizon)
+                return;
+
+            float cornerSpeedSquared = PhysicsUtils.CalculateMaxCorneringSpeedSquared(radius, lateralAccel);
+            if (cornerSpeedSquared <= 0 || cornerSpeedSquared >= referenceSpeed * referenceSpeed)
+                return;
+
+            float zone = PhysicsUtils.CalculateBrakingDistance(referenceSpeed, MathF.Sqrt(cornerSpeedSquared), brakeAccel);
+            if (distance > zone)
+                return;
+
+            float cornerSpeed = MathF.Sqrt(cornerSpeedSquared);
+            if (cornerSpeed < maxSpeed)
+                maxSpeed = cornerSpeed;
+
+            if (CurrentSpeed > cornerSpeed)
+            {
+                float approach = MathF.Max(distance, 1f);
+                float needed = (currentSpeedSquared - cornerSpeedSquared) / (2f * approach);
+                if (needed > demandedDecel)
+                    demandedDecel = needed;
+            }
+        }
+
+        ConsiderCorner(point.Radius, 0);
+
+        if (startPointId != CurrentSplinePointId)
+            ConsiderAiObstacle(pointId, ref closestAiState, ref closestAiStateDistance, requireAhead: true);
+
+        while (distanceTravelled < horizon)
         {
             distanceTravelled += point.Length;
             pointId = _junctionEvaluator.Next(pointId);
@@ -362,7 +434,7 @@ public class AiState
 
             point = ref points[pointId];
 
-            if (!junctionFound && point.JunctionStartId >= 0 && distanceTravelled < junctions[point.JunctionStartId].IndicateDistancePre)
+            if (updateIndicators && !junctionFound && point.JunctionStartId >= 0 && distanceTravelled < junctions[point.JunctionStartId].IndicateDistancePre)
             {
                 ref readonly var jct = ref junctions[point.JunctionStartId];
                 
@@ -375,36 +447,63 @@ public class AiState
                 }
             }
 
-            if (closestAiState == null)
-            {
-                var slowest = _spline.SlowestAiStates[pointId];
+            if (distanceTravelled < obstacleHorizon)
+                ConsiderAiObstacle(pointId, ref closestAiState, ref closestAiStateDistance, requireAhead: false);
 
-                if (slowest != null)
-                {
-                    closestAiState = slowest;
-                    closestAiStateDistance = MathF.Max(0, Vector3.Distance(Status.Position, closestAiState.Status.Position)
-                                                          - EntryCar.VehicleLengthPreMeters
-                                                          - closestAiState.EntryCar.VehicleLengthPostMeters);
-                }
-            }
-
-            float corneringFactor = IsFastLane ? EntryCar.AiRightLaneCorneringSpeedFactor : EntryCar.AiCorneringSpeedFactor;
-            float maxCorneringSpeedSquared = PhysicsUtils.CalculateMaxCorneringSpeedSquared(point.Radius, corneringFactor);
-            if (maxCorneringSpeedSquared < currentSpeedSquared)
-            {
-                float maxCorneringSpeed = MathF.Sqrt(maxCorneringSpeedSquared);
-                float brakingDistance = PhysicsUtils.CalculateBrakingDistance(CurrentSpeed - maxCorneringSpeed,
-                                            EntryCar.AiDeceleration * EntryCar.AiCorneringBrakeForceFactor)
-                                        * EntryCar.AiCorneringBrakeDistanceFactor;
-
-                if (brakingDistance > distanceTravelled)
-                {
-                    maxSpeed = Math.Min(maxCorneringSpeed, maxSpeed);
-                }
-            }
+            ConsiderCorner(point.Radius, distanceTravelled);
         }
 
-        return (closestAiState, closestAiStateDistance, maxSpeed);
+        if (maxSpeed < float.MaxValue && CurrentSpeed > maxSpeed)
+            demandedDecel = Math.Clamp(MathF.Max(demandedDecel, brakeAccel), 0f, maxBrakeAccel);
+        else
+            demandedDecel = 0;
+
+        return (closestAiState, closestAiStateDistance, maxSpeed, demandedDecel);
+    }
+
+    private void ConsiderAiObstacle(int pointId, ref AiState? closest, ref float closestDistance, bool requireAhead)
+    {
+        if (closest != null)
+            return;
+
+        var candidate = ObstacleOnPoint(pointId);
+        if (candidate == null)
+            return;
+        if (requireAhead && !IsAhead(candidate))
+            return;
+
+        closest = candidate;
+        closestDistance = MathF.Max(0, Vector3.Distance(Status.Position, candidate.Status.Position)
+                                      - EntryCar.VehicleLengthPreMeters
+                                      - candidate.EntryCar.VehicleLengthPostMeters);
+    }
+
+    private AiState? ObstacleOnPoint(int pointId)
+    {
+        AiState? occupant = _spline.SlowestAiStates[pointId];
+        if (occupant == this || occupant is not { Initialized: true })
+            occupant = null;
+
+        var claim = _spline.LaneChangeClaims[pointId];
+        if (claim == this || claim is not { Initialized: true })
+            claim = null;
+
+        if (occupant == null)
+            return claim;
+        if (claim == null)
+            return occupant;
+
+        return claim.CurrentSpeed < occupant.CurrentSpeed ? claim : occupant;
+    }
+
+    private bool IsAhead(AiState other)
+    {
+        var forward = _spline.Operations.GetForwardVector(CurrentSplinePointId);
+        if (forward.LengthSquared() < 1e-4f)
+            return true;
+
+        float ahead = Vector3.Dot(Vector3.Normalize(forward), other.Status.Position - Status.Position);
+        return ahead >= 1f;
     }
 
     private bool ShouldIgnorePlayerObstacles()
@@ -508,12 +607,14 @@ public class AiState
             
         if (_sessionManager.ServerTimeMilliseconds < _ignoreObstaclesUntil)
         {
+            _cornerLongitudinalAcceleration = 0;
             SetTargetSpeed(MaxSpeed);
             return;
         }
 
         if (_sessionManager.ServerTimeMilliseconds < _stoppedForCollisionUntil)
         {
+            _cornerLongitudinalAcceleration = 0;
             SetTargetSpeed(0);
             return;
         }
@@ -523,43 +624,52 @@ public class AiState
         bool hasObstacle = false;
 
         var splineLookahead = SplineLookahead();
+        ConsiderLaneChange(splineLookahead.ClosestAiState, splineLookahead.ClosestAiStateDistance);
+
+        var aiLookahead = splineLookahead;
+        float corneringMaxSpeed = splineLookahead.MaxSpeed;
+        float cornerDeceleration = splineLookahead.CornerDeceleration;
+        if (_laneChangeActive && _laneChangeTargetPointId >= 0)
+        {
+            var targetLookahead = SplineLookahead(_laneChangeTargetPointId, updateIndicators: false);
+            aiLookahead = targetLookahead;
+            corneringMaxSpeed = MathF.Min(corneringMaxSpeed, targetLookahead.MaxSpeed);
+            cornerDeceleration = MathF.Max(cornerDeceleration, targetLookahead.CornerDeceleration);
+        }
+
         var playerObstacle = FindClosestPlayerObstacle();
 
-        ClosestAiObstacleDistance = splineLookahead.ClosestAiState != null ? splineLookahead.ClosestAiStateDistance : -1;
+        ClosestAiObstacleDistance = aiLookahead.ClosestAiState != null ? aiLookahead.ClosestAiStateDistance : -1;
 
-        if (playerObstacle.distance < _minObstacleDistance || splineLookahead.ClosestAiStateDistance < _minObstacleDistance)
+        if (playerObstacle.distance < _minObstacleDistance || aiLookahead.ClosestAiStateDistance < _minObstacleDistance)
         {
             targetSpeed = 0;
             hasObstacle = true;
         }
-        else if (playerObstacle.distance < splineLookahead.ClosestAiStateDistance && playerObstacle.entryCar != null)
+        else if (playerObstacle.distance < aiLookahead.ClosestAiStateDistance && playerObstacle.entryCar != null)
         {
             float playerSpeed = playerObstacle.entryCar.Status.Velocity.Length();
 
             if (playerSpeed < 0.1f)
-            {
                 playerSpeed = 0;
-            }
 
-            if ((playerSpeed < CurrentSpeed || playerSpeed == 0)
-                && playerObstacle.distance < PhysicsUtils.CalculateBrakingDistance(CurrentSpeed - playerSpeed, EntryCar.AiDeceleration) * 2 + 20)
+            if (IsClosingOn(playerSpeed, playerObstacle.distance))
             {
                 targetSpeed = Math.Max(WalkingSpeed, playerSpeed);
                 hasObstacle = true;
             }
         }
-        else if (splineLookahead.ClosestAiState != null)
+        else if (aiLookahead.ClosestAiState != null)
         {
-            float closestTargetSpeed = Math.Min(splineLookahead.ClosestAiState.CurrentSpeed, splineLookahead.ClosestAiState.TargetSpeed);
-            if ((closestTargetSpeed < CurrentSpeed || splineLookahead.ClosestAiState.CurrentSpeed == 0)
-                && splineLookahead.ClosestAiStateDistance < PhysicsUtils.CalculateBrakingDistance(CurrentSpeed - closestTargetSpeed, EntryCar.AiDeceleration) * 2 + 20)
+            float leaderSpeed = FollowSpeed(aiLookahead.ClosestAiState);
+            if (IsClosingOn(leaderSpeed, aiLookahead.ClosestAiStateDistance))
             {
-                targetSpeed = Math.Max(WalkingSpeed, closestTargetSpeed);
+                targetSpeed = Math.Max(WalkingSpeed, leaderSpeed);
                 hasObstacle = true;
             }
         }
 
-        targetSpeed = Math.Min(splineLookahead.MaxSpeed, targetSpeed);
+        targetSpeed = Math.Min(corneringMaxSpeed, targetSpeed);
 
         if (CurrentSpeed == 0 && !_stoppedForObstacle)
         {
@@ -580,14 +690,15 @@ public class AiState
             Log.Verbose("AI {SessionId} ignoring obstacles until {IgnoreObstaclesUntil}", EntryCar.SessionId, _ignoreObstaclesUntil);
         }
 
-        float deceleration = EntryCar.AiDeceleration;
-        if (!hasObstacle)
-        {
-            deceleration *= EntryCar.AiCorneringBrakeForceFactor;
-        }
-        
         MaxSpeed = maxSpeed;
-        SetTargetSpeed(targetSpeed, deceleration, EntryCar.AiAcceleration);
+        if (hasObstacle)
+        {
+            _cornerLongitudinalAcceleration = 0;
+            SetTargetSpeed(targetSpeed, EntryCar.AiDeceleration, EntryCar.AiAcceleration);
+            return;
+        }
+
+        ApplyCornerAcceleration(targetSpeed, cornerDeceleration);
     }
 
     public void StopForCollision()
@@ -633,6 +744,387 @@ public class AiState
         SetTargetSpeed(speed, EntryCar.AiDeceleration, EntryCar.AiAcceleration);
     }
 
+    private void ApplyCornerAcceleration(float targetSpeed, float cornerDeceleration)
+    {
+        long now = _sessionManager.ServerTimeMilliseconds;
+        float dt = _cornerBrakeSlewAt == 0
+            ? 0.1f
+            : Math.Clamp((now - _cornerBrakeSlewAt) / 1000f, 0.05f, 0.25f);
+        _cornerBrakeSlewAt = now;
+
+        if (Acceleration == 0 && _cornerLongitudinalAcceleration < 0 && CurrentSpeed <= TargetSpeed)
+            _cornerLongitudinalAcceleration = 0;
+
+        float desired;
+        if (targetSpeed < CurrentSpeed)
+        {
+            float braking = cornerDeceleration > 0
+                ? cornerDeceleration
+                : _configuration.Extra.AiParams.CorneringBrakeGForce * PhysicsUtils.Gravity;
+            desired = -braking;
+        }
+        else if (targetSpeed > CurrentSpeed)
+        {
+            desired = EntryCar.AiAcceleration;
+        }
+        else
+        {
+            desired = 0;
+        }
+
+        _cornerLongitudinalAcceleration = SlewCornerAcceleration(_cornerLongitudinalAcceleration, desired, dt);
+        TargetSpeed = targetSpeed;
+        Acceleration = _cornerLongitudinalAcceleration;
+    }
+
+    private static float SlewCornerAcceleration(float current, float desired, float dt)
+    {
+        if (current >= 0f && desired >= 0f)
+            return desired;
+
+        float next = current + Math.Clamp(desired - current, -CornerBrakeJerk * dt, CornerBrakeJerk * dt);
+        if (next >= 0f && desired >= 0f)
+            return desired;
+        return next;
+    }
+
+    /// <summary>
+    /// Distance at which a vehicle ahead, approached at <paramref name="relativeSpeed"/>, is close enough to react to.
+    /// </summary>
+    private float ClosingDistance(float relativeSpeed)
+        => PhysicsUtils.CalculateBrakingDistance(relativeSpeed, EntryCar.AiDeceleration) * ClosingDistanceScale + ClosingDistancePaddingMeters;
+
+    /// <summary>
+    /// True when a slower vehicle, or a stopped one, is inside <see cref="ClosingDistance"/>.
+    /// A speed of zero counts as stopped, including when this car is also stopped.
+    /// </summary>
+    private bool IsClosingOn(float otherSpeed, float distance)
+    {
+        if (otherSpeed > 0f && otherSpeed >= CurrentSpeed)
+            return false;
+
+        return distance < ClosingDistance(CurrentSpeed - otherSpeed);
+    }
+
+    /// <summary>
+    /// Speed another AI car is holding for the purpose of following or passing.
+    /// A stopped car is zero even when its target speed is still set.
+    /// </summary>
+    private static float FollowSpeed(AiState car)
+    {
+        if (car.CurrentSpeed == 0)
+            return 0;
+
+        return Math.Min(car.CurrentSpeed, car.TargetSpeed);
+    }
+
+    private void ConsiderLaneChange(AiState? closestAiState, float closestAiStateDistance)
+    {
+        if (!CanAttemptLaneChange(closestAiState, closestAiStateDistance))
+            return;
+
+        bool motivated = IsMotivatedToChangeLanes(closestAiState, closestAiStateDistance);
+        if (!motivated)
+        {
+            long now = _sessionManager.ServerTimeMilliseconds;
+            float seconds = _laneChangeConsideredAt == 0
+                ? 0.1f
+                : Math.Clamp((now - _laneChangeConsideredAt) / 1000f, 0.05f, 1f);
+            _laneChangeConsideredAt = now;
+
+            float chance = _configuration.Extra.AiParams.LaneChangeRandomChancePerSecond * seconds;
+            if (chance <= 0 || Random.Shared.NextDouble() >= chance)
+                return;
+        }
+
+        var ai = _configuration.Extra.AiParams;
+        var maneuver = LaneChangePlanning.PlanManeuver(
+            CurrentSpeed,
+            ai.LaneChangeBaseDurationSeconds,
+            ai.LaneChangeReferenceSpeedMs,
+            ai.LaneChangeDurationSpeedExponent,
+            ai.LaneChangeAggressionSpread,
+            new LaneChangePlanning.ManeuverLimits(
+                ai.LaneChangeMaxAggression,
+                ai.LaneChangeMinSpeedRatio,
+                ai.LaneChangeMaxSpeedRatio,
+                ai.LaneChangeMinDurationScale,
+                ai.LaneChangeMaxDurationScale,
+                ai.LaneChangeMinDurationSeconds,
+                ai.LaneChangeMaxDurationSeconds,
+                ai.LaneChangeMinLengthMeters));
+        int side = ChooseLaneChangeSide(maneuver.LengthMeters);
+        if (side == 0)
+            return;
+
+        var points = _spline.Points;
+        int neighbor = LaneChangePlanning.SameDirectionNeighbor(points, CurrentSplinePointId, side);
+        if (neighbor < 0)
+            return;
+
+        _laneChangeSide = side;
+        _laneChangeDistance = 0;
+        _laneChangeLength = maneuver.LengthMeters;
+        _laneChangeTargetPointId = neighbor;
+        SetLaneChangeClaim(neighbor);
+        if (motivated)
+            _retainsPassingSpeed = true;
+
+        _laneChangeActive = true;
+        Log.Debug("AI {SessionId} lane change {Direction} ({Reason}), {Duration:0.0}s over {Length:0}m, aggression {Aggression:0.00}",
+            EntryCar.SessionId, side < 0 ? "left" : "right", motivated ? "passing" : "random", maneuver.DurationSeconds, maneuver.LengthMeters, maneuver.Aggression);
+    }
+
+    private bool CanAttemptLaneChange(AiState? closestAiState, float closestAiStateDistance)
+    {
+        var ai = _configuration.Extra.AiParams;
+        if (!ai.EnableLaneChanges || _laneChangeActive)
+            return false;
+        if (CurrentSpeed < ai.LaneChangeMinSpeedMs)
+            return false;
+
+        long now = _sessionManager.ServerTimeMilliseconds;
+        if (now < _laneChangeCooldownUntil || now < SpawnProtectionEnds)
+            return false;
+        if (_nextJunctionId >= 0)
+            return false;
+        if (closestAiState != null && closestAiStateDistance < _minObstacleDistance)
+            return false;
+        if (IsLaneChangeForbiddenHere())
+            return false;
+
+        return true;
+    }
+
+    private bool IsLaneChangeForbiddenHere()
+    {
+        var spheres = _configuration.Extra.AiParams.LaneChangeForbiddenSpheres;
+        if (spheres == null)
+            return false;
+
+        foreach (var sphere in spheres)
+        {
+            if (Vector3.DistanceSquared(Status.Position, sphere.Center) < sphere.RadiusMeters * sphere.RadiusMeters)
+                return true;
+        }
+
+        return false;
+    }
+
+    private bool IsMotivatedToChangeLanes(AiState? leader, float leaderDistance)
+    {
+        if (leader == null)
+            return false;
+
+        return IsClosingOn(FollowSpeed(leader), leaderDistance);
+    }
+
+    private int ChooseLaneChangeSide(float lengthMeters)
+    {
+        bool left = LaneChangeSideIsClear(-1, lengthMeters);
+        bool right = LaneChangeSideIsClear(1, lengthMeters);
+        if (left && right)
+            return Random.Shared.Next(2) == 0 ? -1 : 1;
+        if (left)
+            return -1;
+        if (right)
+            return 1;
+
+        return 0;
+    }
+
+    private bool LaneChangeSideIsClear(int side, float lengthMeters)
+    {
+        var ai = _configuration.Extra.AiParams;
+        if (!LaneChangePlanning.TryBuildWindow(_spline.Points, CurrentSplinePointId, side, lengthMeters, ai.LaneChangeGapAheadMeters, ai.LaneChangeGapBehindMeters, _laneChangeWindow))
+            return false;
+
+        float maxPlayerDistanceSquared = ai.PlayerObstacleMaxSplineDistanceMeters * ai.PlayerObstacleMaxSplineDistanceMeters;
+        bool ignorePlayers = ShouldIgnorePlayerObstacles();
+        for (int i = 0; i < _laneChangeWindow.Count; i++)
+        {
+            var spot = _laneChangeWindow[i];
+            if (LanePointBlocks(spot, lengthMeters, ai.LaneChangeGapAheadMeters, _spline.SlowestAiStates[spot.PointId])
+                || LanePointBlocks(spot, lengthMeters, ai.LaneChangeGapAheadMeters, _spline.LaneChangeClaims[spot.PointId]))
+                return false;
+        }
+
+        if (ignorePlayers)
+            return true;
+
+        var cars = _entryCarManager.EntryCars;
+        for (int i = 0; i < cars.Length; i++)
+        {
+            var player = cars[i];
+            if (player.Client?.HasSentFirstUpdate != true)
+                continue;
+
+            var (pointId, distanceSquared) = _spline.WorldToSpline(player.Status.Position);
+            if (distanceSquared > maxPlayerDistanceSquared)
+                continue;
+            if (PlayerInWindowBlocks(pointId, player.Status.Velocity.Length(), lengthMeters, ai.LaneChangeGapAheadMeters))
+                return false;
+        }
+
+        return true;
+    }
+
+    private bool LanePointBlocks(LaneChangePlanning.LaneWindowPoint spot, float maneuverMeters, float gapAheadMeters, AiState? traffic)
+    {
+        if (traffic == null || traffic == this || !traffic.Initialized)
+            return false;
+        if (spot.DistanceMeters < 0f)
+            return true;
+
+        float required = LaneChangePlanning.RequiredAheadClearance(maneuverMeters, gapAheadMeters, CurrentSpeed, traffic.CurrentSpeed);
+        return spot.DistanceMeters < required;
+    }
+
+    private bool PlayerInWindowBlocks(int pointId, float playerSpeedMs, float maneuverMeters, float gapAheadMeters)
+    {
+        bool found = false;
+        float aheadDistance = float.MaxValue;
+        for (int i = 0; i < _laneChangeWindow.Count; i++)
+        {
+            var spot = _laneChangeWindow[i];
+            if (spot.PointId != pointId)
+                continue;
+            if (spot.DistanceMeters < 0f)
+                return true;
+
+            found = true;
+            if (spot.DistanceMeters < aheadDistance)
+                aheadDistance = spot.DistanceMeters;
+        }
+
+        if (!found)
+            return false;
+
+        float required = LaneChangePlanning.RequiredAheadClearance(maneuverMeters, gapAheadMeters, CurrentSpeed, playerSpeedMs);
+        return aheadDistance < required;
+    }
+
+    private bool TrySampleLane(int pointId, float fraction, out CatmullRom.CatmullRomPoint sample, out float camber, out float segmentLength)
+    {
+        sample = default;
+        camber = 0;
+        segmentLength = 0;
+        if (pointId < 0 || !TryGetTangents(pointId, out var startTangent, out var endTangent))
+            return false;
+        if (!_junctionEvaluator.TryNext(pointId, out var nextPointId))
+            return false;
+
+        var points = _spline.Points;
+        segmentLength = Vector3.Distance(points[nextPointId].Position, points[pointId].Position);
+        if (segmentLength < 0.01f)
+            return false;
+
+        float t = Math.Clamp(fraction, 0f, 1f);
+        sample = CatmullRom.Evaluate(points[pointId].Position, points[nextPointId].Position, startTangent, endTangent, t);
+        camber = _spline.Operations.GetCamber(pointId, t);
+        return true;
+    }
+
+    private void SetLaneChangeClaim(int pointId)
+    {
+        if (pointId == _laneChangeClaimPointId)
+            return;
+
+        if (_laneChangeClaimPointId >= 0)
+            _spline.LaneChangeClaims.Release(_laneChangeClaimPointId, this);
+        if (pointId >= 0)
+            _spline.LaneChangeClaims.Claim(pointId, this);
+
+        _laneChangeClaimPointId = pointId;
+    }
+
+    private void ClearLaneChange()
+    {
+        if (_laneChangeClaimPointId >= 0)
+        {
+            _spline.LaneChangeClaims.Release(_laneChangeClaimPointId, this);
+            _laneChangeClaimPointId = -1;
+        }
+
+        _laneChangeActive = false;
+        _laneChangeSide = 0;
+        _laneChangeTargetPointId = -1;
+        _laneChangeDistance = 0;
+        _laneChangeLength = 0;
+    }
+
+    private bool CommitLaneChange()
+    {
+        int side = _laneChangeSide;
+        int fallbackPoint = _laneChangeTargetPointId;
+        var points = _spline.Points;
+        int targetPoint = LaneChangePlanning.SameDirectionNeighbor(points, CurrentSplinePointId, side);
+        float fraction = _currentVecLength > 0.01f ? Math.Clamp(_currentVecProgress / _currentVecLength, 0f, 1f) : 0f;
+        if (targetPoint < 0)
+        {
+            targetPoint = fallbackPoint;
+            fraction = 1f;
+        }
+
+        if (targetPoint < 0 || !_junctionEvaluator.TryNext(targetPoint, out var nextPointId))
+        {
+            ClearLaneChange();
+            return false;
+        }
+
+        float segmentLength = Vector3.Distance(points[nextPointId].Position, points[targetPoint].Position);
+        if (segmentLength < 0.01f)
+        {
+            ClearLaneChange();
+            return false;
+        }
+
+        _laneChangeCooldownUntil = _sessionManager.ServerTimeMilliseconds + _configuration.Extra.AiParams.LaneChangeCooldownMilliseconds;
+        CurrentSplinePointId = targetPoint;
+        _currentVecProgress = fraction * segmentLength;
+        _currentVecLength = segmentLength;
+        CalculateTangents();
+        UpdateSpeed();
+        ClearLaneChange();
+        return true;
+    }
+
+    private bool AdvanceAlongSpline(float moveMeters)
+    {
+        if (!_laneChangeActive)
+            return Step(moveMeters);
+
+        float remaining = _laneChangeLength - _laneChangeDistance;
+        float step = MathF.Min(moveMeters, MathF.Max(0f, remaining));
+        if (!Step(step))
+            return false;
+
+        _laneChangeDistance += step;
+        if (_laneChangeDistance < _laneChangeLength - 0.01f)
+            return true;
+
+        float overshoot = moveMeters - step;
+        if (!CommitLaneChange())
+        {
+            Log.Debug("AI {SessionId} lane change had no destination, despawning", EntryCar.SessionId);
+            Despawn();
+            return false;
+        }
+
+        Log.Debug("AI {SessionId} finished lane change", EntryCar.SessionId);
+        return overshoot <= 0.001f || Step(overshoot);
+    }
+
+    private bool Step(float meters)
+    {
+        if (Move(_currentVecProgress + meters) && _junctionEvaluator.TryNext(CurrentSplinePointId, out _))
+            return true;
+
+        Log.Debug("Car {SessionId} reached spline end, despawning", EntryCar.SessionId);
+        Despawn();
+        return false;
+    }
+
     public void Update()
     {
         if (!Initialized)
@@ -656,24 +1148,72 @@ public class AiState
         }
 
         float moveMeters = (dt / 1000.0f) * CurrentSpeed;
-        if (!Move(_currentVecProgress + moveMeters) || !_junctionEvaluator.TryNext(CurrentSplinePointId, out var nextPoint))
+        if (!AdvanceAlongSpline(moveMeters))
+            return;
+        if (!_junctionEvaluator.TryNext(CurrentSplinePointId, out var nextPoint))
         {
-            Log.Debug("Car {SessionId} reached spline end, despawning", EntryCar.SessionId);
             Despawn();
             return;
         }
 
+        float sourceFraction = _currentVecLength > 0.01f ? _currentVecProgress / _currentVecLength : 0f;
         CatmullRom.CatmullRomPoint smoothPos = CatmullRom.Evaluate(ops.Points[CurrentSplinePointId].Position, 
             ops.Points[nextPoint].Position, 
             _startTangent, 
             _endTangent, 
-            _currentVecProgress / _currentVecLength);
+            sourceFraction);
+        float camber = ops.GetCamber(CurrentSplinePointId, sourceFraction);
+
+        if (_laneChangeActive)
+        {
+            int neighbor = LaneChangePlanning.SameDirectionNeighbor(ops.Points, CurrentSplinePointId, _laneChangeSide);
+            if (neighbor >= 0 && TrySampleLane(neighbor, sourceFraction, out var targetSample, out float targetCamber, out float targetSegmentLength))
+            {
+                SetLaneChangeClaim(neighbor);
+                _laneChangeTargetPointId = neighbor;
+                float progress = _laneChangeLength > 0f ? Math.Clamp(_laneChangeDistance / _laneChangeLength, 0f, 1f) : 1f;
+                float weight = LaneChangePlanning.Weight(progress);
+                var sourcePosition = smoothPos.Position;
+                smoothPos.Position = Vector3.Lerp(sourcePosition, targetSample.Position, weight);
+                smoothPos.Tangent = LaneChangePlanning.PathTangent(
+                    sourcePosition,
+                    targetSample.Position,
+                    smoothPos.Tangent,
+                    targetSample.Tangent,
+                    progress,
+                    _laneChangeLength,
+                    _currentVecLength,
+                    targetSegmentLength);
+                camber += (targetCamber - camber) * weight;
+            }
+            else if (_laneChangeDistance >= _laneChangeLength * 0.5f && CommitLaneChange())
+            {
+                Log.Debug("AI {SessionId} finished lane change early", EntryCar.SessionId);
+                if (!_junctionEvaluator.TryNext(CurrentSplinePointId, out nextPoint))
+                {
+                    Despawn();
+                    return;
+                }
+
+                sourceFraction = _currentVecLength > 0.01f ? _currentVecProgress / _currentVecLength : 0f;
+                smoothPos = CatmullRom.Evaluate(ops.Points[CurrentSplinePointId].Position,
+                    ops.Points[nextPoint].Position,
+                    _startTangent,
+                    _endTangent,
+                    sourceFraction);
+                camber = ops.GetCamber(CurrentSplinePointId, sourceFraction);
+            }
+            else
+            {
+                ClearLaneChange();
+            }
+        }
             
         Vector3 rotation = new Vector3
         {
             X = MathF.Atan2(smoothPos.Tangent.Z, smoothPos.Tangent.X) - MathF.PI / 2,
             Y = (MathF.Atan2(new Vector2(smoothPos.Tangent.Z, smoothPos.Tangent.X).Length(), smoothPos.Tangent.Y) - MathF.PI / 2) * -1f,
-            Z = ops.GetCamber(CurrentSplinePointId, _currentVecProgress / _currentVecLength)
+            Z = camber
         };
 
         float tyreAngularSpeed = GetTyreAngularSpeed(CurrentSpeed, EntryCar.TyreDiameterMeters);
@@ -696,7 +1236,9 @@ public class AiState
                             | (CurrentSpeed == 0 || Acceleration < 0 ? CarStatusFlags.BrakeLightsOn : 0)
                             | (_stoppedForObstacle && _sessionManager.ServerTimeMilliseconds > _obstacleHonkStart && _sessionManager.ServerTimeMilliseconds < _obstacleHonkEnd ? CarStatusFlags.Horn : 0)
                             | GetWiperSpeed(_weatherManager.CurrentWeather.RainIntensity)
-                            | _indicator;
+                            | (_laneChangeActive
+                                ? (_laneChangeSide < 0 ? CarStatusFlags.IndicateLeft : CarStatusFlags.IndicateRight)
+                                : _indicator);
         Status.Gear = 2;
     }
         

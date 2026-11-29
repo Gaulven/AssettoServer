@@ -27,6 +27,17 @@ public class ACServerConfigurationValidator : AbstractValidator<ACServerConfigur
                 aiParams.RuleFor(ai => ai.MaxSpeedVariationPercent).InclusiveBetween(0, 1);
                 aiParams.RuleFor(ai => ai.DefaultAcceleration).GreaterThan(0);
                 aiParams.RuleFor(ai => ai.DefaultDeceleration).GreaterThan(0);
+                aiParams.RuleFor(ai => ai.CorneringGForce).InclusiveBetween(0.01f, 1f);
+                aiParams.RuleFor(ai => ai.FastLaneCorneringGForce).InclusiveBetween(0.01f, 1f);
+                aiParams.RuleFor(ai => ai.CorneringBrakeGForce).InclusiveBetween(0.01f, 1f);
+                aiParams.RuleFor(ai => ai.LaneChangeMaxAggression).GreaterThan(0);
+                aiParams.RuleFor(ai => ai.LaneChangeMinSpeedRatio).GreaterThan(0).LessThanOrEqualTo(ai => ai.LaneChangeMaxSpeedRatio);
+                aiParams.RuleFor(ai => ai.LaneChangeMaxSpeedRatio).GreaterThan(0);
+                aiParams.RuleFor(ai => ai.LaneChangeMinDurationScale).GreaterThan(0).LessThanOrEqualTo(ai => ai.LaneChangeMaxDurationScale);
+                aiParams.RuleFor(ai => ai.LaneChangeMaxDurationScale).GreaterThan(0);
+                aiParams.RuleFor(ai => ai.LaneChangeMinDurationSeconds).GreaterThan(0).LessThanOrEqualTo(ai => ai.LaneChangeMaxDurationSeconds);
+                aiParams.RuleFor(ai => ai.LaneChangeMaxDurationSeconds).GreaterThan(0);
+                aiParams.RuleFor(ai => ai.LaneChangeMinLengthMeters).GreaterThan(0);
                 aiParams.RuleFor(ai => ai.NamePrefix).NotNull();
                 aiParams.RuleFor(ai => ai.IgnoreObstaclesAfterSeconds).GreaterThanOrEqualTo(0);
                 aiParams.RuleFor(ai => ai.HourlyTrafficDensity)
