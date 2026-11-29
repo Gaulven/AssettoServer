@@ -1,17 +1,19 @@
 # AssettoServer
 
 ## About
+
 AssettoServer is a custom game server for Assetto Corsa developed with freeroam in mind. It greatly improves upon the default game server by fixing various security issues and providing new features like AI traffic and dynamic weather.
 
 This is a fork of AssettoServer 0.0.54 from https://github.com/compujuckel/AssettoServer/. It is distributed here for AGPL license adherence and collaboration purposes. Version 0.0.54 is currently chosen for plugin compatibility purposes. Refer to the origin repository for general information about the server.
 
 ## License
+
 AssettoServer is licensed under the GNU Affero General Public License v3.0, see [LICENSE](https://github.com/Gaulven/AssettoServer/blob/master/LICENSE) for more info.
 Additionally, you must preserve the legal notices and author attributions present in the server.
 
 ```
-Copyright (C)  2022 Niewiarowski, compujuckel
-Copyright (C)  2025 Gaulven
+Copyright (C)  2025 Niewiarowski, compujuckel
+Copyright (C)  2026 Gaulven
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU Affero General Public License as published
