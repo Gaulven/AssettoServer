@@ -37,9 +37,9 @@ public partial class ACExtraConfiguration : ObservableObject
     public int MaxPingSeconds { get; set; } = 10;
     [YamlMember(Description = "Force headlights on for all cars")]
     public bool ForceLights { get; set; }
-    [YamlMember(Description = "Distance for network optimizations. Players outside of this range will send less updates to reduce network traffic")]
+    [YamlMember(Description = "Distance for network optimizations. Beyond this range position updates slow toward OutsideNetworkBubbleRefreshRateHz. The send interval eases across the outer 10% of this distance instead of jumping in one step.")]
     public float NetworkBubbleDistance { get; init; } = 500;
-    [YamlMember(Description = "Refresh rate for players outside of the network bubble")]
+    [YamlMember(Description = "Refresh rate beyond the network bubble. The send interval eases from this rate to the server tick rate over the outer 10% of NetworkBubbleDistance.")]
     public int OutsideNetworkBubbleRefreshRateHz { get; init; } = 4;
     [YamlMember(Description = "Enable server details in CM. Required for server description")]
     public bool EnableServerDetails { get; set; } = true;

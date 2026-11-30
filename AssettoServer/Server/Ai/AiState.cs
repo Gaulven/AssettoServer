@@ -897,8 +897,39 @@ public class AiState
             return false;
         if (IsLaneChangeForbiddenHere())
             return false;
+        if (!IsInsideAnyNetworkBubble())
+            return false;
 
         return true;
+    }
+
+    private bool IsInsideAnyNetworkBubble()
+    {
+        float bubbleDistanceSquared = EntryCar.NetworkDistanceSquared;
+        var cars = _entryCarManager.EntryCars;
+        for (int i = 0; i < cars.Length; i++)
+        {
+            var player = cars[i];
+            if (player.Client?.HasSentFirstUpdate != true)
+                continue;
+
+            if (Vector3.DistanceSquared(Status.Position, NetworkBubbleOrigin(player)) <= bubbleDistanceSquared)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static Vector3 NetworkBubbleOrigin(EntryCar player)
+    {
+        var spectated = player.TargetCar;
+        if (spectated == null)
+            return player.Status.Position;
+
+        if (spectated.AiControlled && spectated.LastSeenAiState[player.SessionId] != null)
+            return spectated.LastSeenAiState[player.SessionId]!.Status.Position;
+
+        return spectated.Status.Position;
     }
 
     private bool IsLaneChangeForbiddenHere()
@@ -1125,7 +1156,7 @@ public class AiState
         if (Move(_currentVecProgress + meters) && _junctionEvaluator.TryNext(CurrentSplinePointId, out _))
             return true;
 
-        Log.Debug("Car {SessionId} reached spline end, despawning", EntryCar.SessionId);
+        Log.Verbose("Car {SessionId} reached spline end, despawning", EntryCar.SessionId);
         Despawn();
         return false;
     }

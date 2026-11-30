@@ -236,7 +236,10 @@ public class EntryCarManager
             EntryCars[i].AiMode = aiMode;
             EntryCars[i].AiEnableColorChanges = driverOptions.HasFlag(DriverOptionsFlags.AllowColorChange);
             EntryCars[i].AiControlled = aiMode != AiMode.None;
-            EntryCars[i].NetworkDistanceSquared = MathF.Pow(_configuration.Extra.NetworkBubbleDistance, 2);
+            float bubbleRadius = _configuration.Extra.NetworkBubbleDistance;
+            float blendOuterRadius = bubbleRadius * (1f + EntryCar.NetworkBubbleRefreshBlendFraction);
+            EntryCars[i].NetworkDistanceSquared = bubbleRadius * bubbleRadius;
+            EntryCars[i].NetworkBubbleBlendOuterDistanceSquared = blendOuterRadius * blendOuterRadius;
             EntryCars[i].OutsideNetworkBubbleUpdateRateMs = 1000 / _configuration.Extra.OutsideNetworkBubbleRefreshRateHz;
             if (!string.IsNullOrWhiteSpace(entry.Guid))
             {

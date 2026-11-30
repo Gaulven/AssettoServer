@@ -44,7 +44,14 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
     public List<ulong> AllowedGuids { get; internal set; } = new();
         
     public float NetworkDistanceSquared { get; internal set; }
+    public float NetworkBubbleBlendOuterDistanceSquared { get; internal set; }
     public int OutsideNetworkBubbleUpdateRateMs { get; internal set; }
+
+    /// <summary>
+    /// Fraction of the bubble radius, added outside it, across which the send interval
+    /// eases from the outside rate to the server tick. One step here is one server tick.
+    /// </summary>
+    internal const float NetworkBubbleRefreshBlendFraction = 0.1f;
 
     internal long[] OtherCarsLastSentUpdateTime { get; }
     internal EntryCar? TargetCar { get; set; }
@@ -258,9 +265,12 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
         }
 
         float distanceSquared = Vector3.DistanceSquared(status.Position, targetCarStatus.Position);
-        if (TargetCar != null || distanceSquared > NetworkDistanceSquared)
+        int updateIntervalMs = TargetCar != null
+            ? OutsideNetworkBubbleUpdateRateMs
+            : GetDistanceUpdateIntervalMs(distanceSquared);
+        if (updateIntervalMs > 0)
         {
-            if ((_sessionManager.ServerTimeMilliseconds - OtherCarsLastSentUpdateTime[toCar.SessionId]) < OutsideNetworkBubbleUpdateRateMs)
+            if ((_sessionManager.ServerTimeMilliseconds - OtherCarsLastSentUpdateTime[toCar.SessionId]) < updateIntervalMs)
             {
                 positionUpdateOut = default;
                 return false;
@@ -290,6 +300,33 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
             status.PerformanceDelta,
             status.Gas);
         return true;
+    }
+
+    /// <summary>
+    /// Minimum time before this car is sent again. Zero means every server tick.
+    /// Outside the bubble the interval is the slow rate. Across the outer 10% it
+    /// shortens toward the tick so the client never has to correct a 250 ms gap down to 50 ms.
+    /// </summary>
+    private int GetDistanceUpdateIntervalMs(float distanceSquared)
+    {
+        if (distanceSquared <= NetworkDistanceSquared)
+            return 0;
+
+        if (distanceSquared >= NetworkBubbleBlendOuterDistanceSquared)
+            return OutsideNetworkBubbleUpdateRateMs;
+
+        int tickMs = 1000 / _configuration.Server.RefreshRateHz;
+        if (OutsideNetworkBubbleUpdateRateMs <= tickMs)
+            return OutsideNetworkBubbleUpdateRateMs;
+
+        float bubbleRadius = MathF.Sqrt(NetworkDistanceSquared);
+        float outerRadius = MathF.Sqrt(NetworkBubbleBlendOuterDistanceSquared);
+        float span = outerRadius - bubbleRadius;
+        if (span <= 0.01f)
+            return OutsideNetworkBubbleUpdateRateMs;
+
+        float t = (MathF.Sqrt(distanceSquared) - bubbleRadius) / span;
+        return (int)(tickMs + (OutsideNetworkBubbleUpdateRateMs - tickMs) * t);
     }
     
     public bool IsInRange(EntryCar target, float range)
