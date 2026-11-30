@@ -876,7 +876,7 @@ public class AiState
             _retainsPassingSpeed = true;
 
         _laneChangeActive = true;
-        Log.Debug("AI {SessionId} lane change {Direction} ({Reason}), {Duration:0.0}s over {Length:0}m, aggression {Aggression:0.00}",
+        Log.Verbose("AI {SessionId} lane change {Direction} ({Reason}), {Duration:0.0}s over {Length:0}m, aggression {Aggression:0.00}",
             EntryCar.SessionId, side < 0 ? "left" : "right", motivated ? "passing" : "random", maneuver.DurationSeconds, maneuver.LengthMeters, maneuver.Aggression);
     }
 
@@ -1111,12 +1111,12 @@ public class AiState
         float overshoot = moveMeters - step;
         if (!CommitLaneChange())
         {
-            Log.Debug("AI {SessionId} lane change had no destination, despawning", EntryCar.SessionId);
+            Log.Verbose("AI {SessionId} lane change had no destination, despawning", EntryCar.SessionId);
             Despawn();
             return false;
         }
 
-        Log.Debug("AI {SessionId} finished lane change", EntryCar.SessionId);
+        Log.Verbose("AI {SessionId} finished lane change", EntryCar.SessionId);
         return overshoot <= 0.001f || Step(overshoot);
     }
 
@@ -1193,7 +1193,7 @@ public class AiState
             }
             else if (_laneChangeDistance >= _laneChangeLength * 0.5f && CommitLaneChange())
             {
-                Log.Debug("AI {SessionId} finished lane change early", EntryCar.SessionId);
+                Log.Verbose("AI {SessionId} finished lane change early", EntryCar.SessionId);
                 if (!_junctionEvaluator.TryNext(CurrentSplinePointId, out nextPoint))
                 {
                     Despawn();
