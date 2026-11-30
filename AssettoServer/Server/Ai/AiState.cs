@@ -379,7 +379,10 @@ public class AiState
         float brakeAccel = _configuration.Extra.AiParams.CorneringBrakeGForce * PhysicsUtils.Gravity;
         float maxBrakeAccel = MaxCornerBrakeG * PhysicsUtils.Gravity;
         float referenceSpeed = MathF.Max(CurrentSpeed, InitialMaxSpeed);
-        float cornerHorizon = PhysicsUtils.CalculateBrakingDistance(referenceSpeed, brakeAccel);
+        // A faster car reaches the next bend sooner, so it has to look further. A slower car
+        // only looks as far as its own braking distance, which keeps a chain of bends from
+        // all being planned at the cruise-speed distance.
+        float cornerHorizon = PhysicsUtils.CalculateBrakingDistance(CurrentSpeed, brakeAccel);
         float horizon = MathF.Max(obstacleHorizon, cornerHorizon);
 
         AiState? closestAiState = null;
@@ -403,15 +406,18 @@ public class AiState
             if (cornerSpeedSquared <= 0 || cornerSpeedSquared >= referenceSpeed * referenceSpeed)
                 return;
 
-            float zone = PhysicsUtils.CalculateBrakingDistance(referenceSpeed, MathF.Sqrt(cornerSpeedSquared), brakeAccel);
-            if (distance > zone)
+            // Speed from which the remaining distance is exactly one stop down to this corner
+            // at the configured braking rate. A car below this has not reached its own braking
+            // distance yet, so the corner does not slow it.
+            float allowedSquared = cornerSpeedSquared + 2f * brakeAccel * distance;
+            if (allowedSquared >= referenceSpeed * referenceSpeed)
                 return;
 
-            float cornerSpeed = MathF.Sqrt(cornerSpeedSquared);
-            if (cornerSpeed < maxSpeed)
-                maxSpeed = cornerSpeed;
+            float allowed = MathF.Sqrt(allowedSquared);
+            if (allowed < maxSpeed)
+                maxSpeed = allowed;
 
-            if (CurrentSpeed > cornerSpeed)
+            if (currentSpeedSquared > allowedSquared)
             {
                 float approach = MathF.Max(distance, 1f);
                 float needed = (currentSpeedSquared - cornerSpeedSquared) / (2f * approach);
@@ -779,13 +785,12 @@ public class AiState
 
     private static float SlewCornerAcceleration(float current, float desired, float dt)
     {
-        if (current >= 0f && desired >= 0f)
+        // Braking eases in. Once the car should accelerate or hold, the previous bend's
+        // braking is dropped immediately so a gap between corners is not spent still slowing.
+        if (desired >= 0f)
             return desired;
 
-        float next = current + Math.Clamp(desired - current, -CornerBrakeJerk * dt, CornerBrakeJerk * dt);
-        if (next >= 0f && desired >= 0f)
-            return desired;
-        return next;
+        return current + Math.Clamp(desired - current, -CornerBrakeJerk * dt, CornerBrakeJerk * dt);
     }
 
     /// <summary>

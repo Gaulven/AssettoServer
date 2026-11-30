@@ -322,7 +322,7 @@ public partial class AiParams : ObservableObject
     private float _fastLaneCorneringGForce = 0.35f;
 
     [ObservableProperty]
-    [property: YamlMember(Description = "Braking g used to arrive at corner speed. The car starts braking at the distance this rate requires. 0.15 is a comfortable stop.")]
+    [property: YamlMember(Description = "Braking g used to arrive at corner speed. Braking starts at the distance this rate requires from the car's current speed. 0.15 is a comfortable stop.")]
     private float _corneringBrakeGForce = 0.15f;
     
     [YamlMember(Description = "Name prefix for AI cars. Names will be in the form of '<NamePrefix> <SessionId>'")]
